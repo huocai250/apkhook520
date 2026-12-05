@@ -96,4 +96,5 @@ jobs:
           files: apkhook520-${{ github.ref_name }}-src.zip
           body_path: RELEASE_NOTES.md
           draft: false
+          overwrite_files: true
           prerelease: false

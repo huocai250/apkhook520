@@ -20,12 +20,12 @@ mode-by-mode on Android 13 and 15 devices).
 app's `Application`. Six modes trade off "how much of the host we rewrite"
 against "how modern a device we can run on".
 
-Everything is a single Python entry point — `python main.py …`. The 3.0 GUI
+Everything is a single Python entry point — `python main.py …`. The 3.x GUI
 (`--gui`) is only a thin shell around the exact same command line.
 
 ### 1.1 What 3.x adds over 2.0
 
-| Area | 3.0 |
+| Area | 3.0+ |
 |---|---|
 | Hidden API | Shell no longer depends on a single trick: `direct` (API<29) → `unsafe` (`VMRuntime.setHiddenApiExemptions`) → `inmemory` → on-disk `DexClassLoader`. `--hiddenapi auto\|direct\|unsafe\|inmemory\|off` |
 | Signature checks | Static scan of the host (`utils/SigScan.py`) plus an injected runtime rewrite (`utils/SigHook.py`), applied **before** the host's `Application.onCreate()` |
