@@ -34,6 +34,8 @@
 |---|---|
 | 用户从商店拖下来的是 `.apks`/XAPK，里面是 base + `config.arm64_v8a`/`config.xxhdpi` 一堆块，2.x 直接当坏包 | `utils/Splits.py`：`Detect` 认出形态，`Prepare` 把 base 与匹配的 config 块按文件级覆盖合并成可处理的单目录（`resources.arsc` 只在 base 缺失时取 split 的） |
 | 产物太大，或想按机型发 | `--split abi\|density`：从成品反拆出 `base.apk` + `split_config.*.apk` + `install.sh/install.bat`（`adb install-multiple -r -t`）；自检不过自动回退成单包并标 `split_supported=false` |
+| 宿主就是一个整包（没有 `split_config`），`--split` 只能吐个假的「split」 | `utils/AbiSplit.py`：按 `lib/<abi>/` 剔掉别的架构，生成 `xxx_arm64_v8a.apk` / `xxx_x86_64.apk` 等**自洽变体**（每个都是完整 APK，分别用同一证书签名，普通 `adb install` 即可）；`report.json → splits.kind = abi-variants` |
+| `.apks` 只是被识别，主流程仍按单 APK 解包 → 报「没有 AndroidManifest.xml」 | `Prepare` 里接上 `Splits.Prepare`：`.apks`/XAPK 先合并成目录再注入，输出仍是**一个**通用 APK（要再拆就加 `--split`） |
 
 ### 低版本与模式 6：不再退回明文
 
@@ -93,7 +95,7 @@
 
 - CLI 参数只增不减，默认值都取「=2.x 行为」；`--keepalive service`、`--hiddenapi auto`、`--cert-profile legacy` 时不产生任何新增行为。
 - `report.json` 只加字段不改旧字段（`manifest_patch.service`、`keepalive_service` 等仍按 2.x 形状输出）。
-- `tests/test_e2e.py` 从 41 组扩到 52 组（新增 3.0 的 stealth / keepalive full / hiddenapi / sig-bypass / 随机证书 / 拆分包 / `--json` / `--doctor` / `--gui` 退化 / GUI 拼参 / 默认明文 dex）。
+- `tests/test_e2e.py` 从 41 组扩到 53 组（新增 3.0 的 stealth / keepalive full / hiddenapi / sig-bypass / 随机证书 / 拆分包 / `--json` / `--doctor` / `--gui` 退化 / GUI 拼参 / 默认明文 dex / 整包按 ABI 出变体）。
 - 模式 1/3 的主用例改为显式 `--encrypt-dex`（守住 2.x 的加密布局断言），另加 `v3/plain-dex` 守住 3.0 默认的明文布局。
 
 ### 真机实测（3.0）

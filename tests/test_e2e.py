@@ -807,15 +807,43 @@ def v3_cases(failures, apk):
             problems.append('report 未记录证书指纹')
     record('v3/cert-profile', problems)
 
-    # 6) --split abi：base + abi 拆分包 + 安装脚本
-    rc, out, apk6 = build('v3/split', ['-m', '4', '--split', 'abi'],
-                          'v3_split.apk')
+    # 6) --split abi（宿主本身是 .apks 拆分包）：合并后重新拆 + 安装脚本
+    host_apks = os.path.join(BUILD, 'v3_host.apks')
+    split_apk = os.path.join(BUILD, 'v3_split_config.apk')
+    base_apk = os.path.join(BUILD, 'v3_host_base.apk')
+    with zipfile.ZipFile(apk) as src:
+        entries = [(info, src.read(info.filename)) for info in src.infolist()]
+
+    def _clone(dest, rows, extra=()):
+        with zipfile.ZipFile(dest, 'w', zipfile.ZIP_DEFLATED) as out:
+            for info, data in rows:
+                entry = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                entry.compress_type = info.compress_type
+                entry.external_attr = info.external_attr
+                out.writestr(entry, data)
+            for name, data in extra:
+                out.writestr(name, data)
+
+    # .apks 的真实格式：base.apk 与 split_config.<abi>.apk 各自是完整 APK
+    _clone(base_apk, entries)
+    _clone(split_apk, entries)
+    with open(base_apk, 'rb') as fp:
+        base_bytes = fp.read()
+    with open(split_apk, 'rb') as fp:
+        split_bytes = fp.read()
+    with zipfile.ZipFile(host_apks, 'w', zipfile.ZIP_STORED) as zout:
+        zout.writestr('base.apk', base_bytes)
+        zout.writestr('split_config.arm64_v8a.apk', split_bytes)
+    rc, out = run_main_args(host_apks, ['-m', '4', '--split', 'abi',
+                                        '-o', os.path.join(BUILD, 'v3_split.apk')])
     problems = [] if rc == 0 else [f'exit={rc} ' + (out.strip().splitlines() or [''])[-1]]
     if not problems:
         rep = report()
         info = rep.get('splits') or {}
         if not info.get('ok'):
             problems.append(f"拆分包未生成: {info.get('reason')}")
+        if info.get('kind') != 'abi':
+            problems.append(f"应走 .apks 合并分支: {info.get('kind')}")
         outdir = info.get('outdir') or ''
         if not os.path.isdir(outdir):
             problems.append(f'产物目录不存在: {outdir}')
@@ -832,6 +860,58 @@ def v3_cases(failures, apk):
             if not any(n.endswith(('.sh', '.bat')) for n in found):
                 problems.append(f'缺安装脚本: {found}')
     record('v3/split-abi', problems)
+
+    # 6.1) 宿主是整包时 --split abi：按 lib/<abi>/ 出多个自洽变体（各自签名）
+    multi = os.path.join(BUILD, 'v3_multiabi.apk')
+    with zipfile.ZipFile(apk) as zin, zipfile.ZipFile(multi, 'w') as zout:
+        rows = [(info, zin.read(info.filename)) for info in zin.infolist()]
+        # 拿一份真实（16KB 对齐）的壳库做「第二个架构」的来源，避免自检报未对齐
+        real_lib = [(i.filename, data) for i, data in rows
+                    if i.filename.startswith('lib/') and i.filename.endswith('.so')]
+        for info, data in rows:
+            entry = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+            entry.compress_type = info.compress_type
+            entry.external_attr = info.external_attr
+            zout.writestr(entry, data)
+        if real_lib:
+            name, blob = real_lib[0]
+            abi0, base_name = name.split('/')[1], name.split('/')[2]
+            other = 'x86_64' if abi0 != 'x86_64' else 'armeabi-v7a'
+            entry = zipfile.ZipInfo('lib/%s/%s' % (other, base_name),
+                                    date_time=(2024, 1, 1, 0, 0, 0))
+            entry.compress_type = zipfile.ZIP_DEFLATED
+            zout.writestr(entry, blob)
+    rc, out = run_main_args(multi, ['-m', '4', '--split', 'abi',
+                                    '-o', os.path.join(BUILD, 'v3_abiv.apk')])
+    problems = [] if rc == 0 else [f'exit={rc} ' + (out.strip().splitlines() or [''])[-1]]
+    if not problems:
+        rep = report()
+        info = rep.get('splits') or {}
+        if info.get('kind') != 'abi-variants':
+            problems.append(f"kind 应为 abi-variants: {info.get('kind')}")
+        if not info.get('ok'):
+            problems.append(f"ABI 变体未生成: {info.get('reason')}")
+        names = [n for n in (info.get('files') or []) if n.endswith('.apk')]
+        if len(names) < 2:
+            problems.append(f'变体不足: {names}')
+        for name in names:
+            path = os.path.join((info.get('outdir') or ''), 'apk', name)
+            if not os.path.isfile(path):
+                problems.append(f'变体不存在: {path}')
+                continue
+            with zipfile.ZipFile(path) as zf:
+                entries = zf.namelist()
+            libs = sorted({n.split('/')[1] for n in entries
+                           if n.startswith('lib/')})
+            abi = name.split('_')[-1].replace('.apk', '')
+            if len(libs) != 1:
+                problems.append(f'{name} 残留多架构: {libs}')
+            elif not name.endswith(libs[0].replace('-', '_') + '.apk'):
+                problems.append(f'{name} 架构不匹配: {libs}')
+            if not any(n.startswith('META-INF/') and n.endswith('.RSA')
+                       for n in entries):
+                problems.append(f'{name} 未签名')
+    record('v3/split-abi-variants', problems)
 
     # 6.5) 模式 1 默认明文宿主 dex（3.0 默认），加密需显式 --encrypt-dex
     rc, out = run_main_args(apk, ['-m', '1', '--lhost', '192.0.2.1',

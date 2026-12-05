@@ -12,6 +12,7 @@
 给它一个正常的 APK，它输出一个「打开就能连回你的 handler」的 APK：
 
 1. 解包 APK，读取 `AndroidManifest.xml`（二进制 AXML，纯 Python 就地改写，不重新编码）；
+   直接喂 `.apks` / XAPK 也行：先合并 `base` 与 `split_config.*` 再往下走；
 2. 按所选模式注入 payload（可选：换成加固壳、把宿主 dex 加密藏起来、加前台服务保活）；
 3. 修好 Android 11 ~ 17 的安装期/运行期硬性要求（对齐、16KB 页、targetSdk、exported）；
 4. 用 `apksigner` 重新签名，产出 `WorkDir/AllFinish.apk` + `handler.rc` + `report.json`。
@@ -31,7 +32,7 @@
 | 后台存活 | 切后台几十秒就被系统回收 | 前台服务保活（模式 1/2/5/6），实测切桌面 90 秒仍在 |
 | 排障 | 崩了没有任何日志 | 壳日志 `Android/data/<包名>/files/steady.log`、注入探针 `apkhook_probe.log`、`tools/fake_handler.py` 本地验证 MSF 链路 |
 | 依赖准备 | 手工装 Python 包、自己找 JDK | `install.py` 一键体检/装依赖/下载 JDK/生成 env 脚本 |
-| 自测 | 无 | `tests/test_e2e.py` 52 组端到端用例（5 种 APK 形态 × 6 模式 + 11 组回归 + 11 组 3.0 新能力） |
+| 自测 | 无 | `tests/test_e2e.py` 53 组端到端用例（5 种 APK 形态 × 6 模式 + 11 组回归 + 12 组 3.0 新能力） |
 
 ---
 
@@ -227,7 +228,7 @@ report.json 里写 payload_encrypted_fallback: true
 | `--no-scan` | 不扫描签名校验点（`--sig-bypass` 仍会扫，因为它需要原指纹） |
 | `--cert-profile {legacy,random,play,self}` | 签名证书（3.0，默认 `legacy`）；`random` 配 `--seed` 可复现 |
 | `--legacy-keystore` | `--cert-profile legacy` 的别名 |
-| `--split {abi,density}` / `--abi` / `--density` | 额外输出拆分包 + `install-multiple` 脚本 |
+| `--split {abi,density}` / `--abi` / `--density` | 额外输出拆分包 + `install-multiple` 脚本；宿主是整包时改成按 `lib/<abi>/` 出多个自洽变体（各自签名，普通 `adb install` 即可） |
 | `--lhost2 / --lport2` | 第二段 handler（双回连地址） |
 | `--payload-file FILE` | 用自定义 msf stage dex 代替内置 payload |
 | `--json` | 最后一行输出机器可读 JSON |
@@ -248,7 +249,7 @@ python utils/ApkVerifier.py WorkDir/AllFinish.apk
 python utils/ElfAlign.py check --dir some_dir
 python utils/ElfAlign.py align --dir some_dir --page-size 16384
 
-# 端到端自测：5 种 APK 形态 × 6 种模式 + 2.0/3.0 回归，共 52 组
+# 端到端自测：5 种 APK 形态 × 6 种模式 + 2.0/3.0 回归，共 53 组
 python tests/test_e2e.py            # 全量
 python tests/test_e2e.py base noapp # 只跑指定形态
 
@@ -276,7 +277,7 @@ python tools/build_shell.py         # 自动备份 .bak，并做往返自检
 | `-m 6 --stealth` | ✅ 入口类/assets/日志名/tag 全随机，JNI 不受影响 | ✅ 同上 |
 | `-m 6 --sig-bypass` | ✅ 扫到校验点并注入改写，App 正常启动 | ✅ 同上 |
 
-`-m 4`（纯重打包 + 签名）不注入任何代码，由 `tests/test_e2e.py` 的 52 组用例覆盖；其余模式都在真机上验过一遍。
+`-m 4`（纯重打包 + 签名）不注入任何代码，由 `tests/test_e2e.py` 的 53 组用例覆盖；其余模式都在真机上验过一遍。
 
 真机上抓出来的壳侧缺陷（3.0 已修，2.x 上全套都躺在这几个坑里）：
 `installDex` 的 `if-nez/if-eqz` 反转导致 `auto` 永远走 off 分支；`ClassLoaderUtils` 的 `if-lt` 写反导致

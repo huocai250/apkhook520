@@ -62,9 +62,12 @@ def splits_detect(src):
         return {'kind': 'unknown', 'ok': False, 'reason': str(exc)}
 
 
-def splits_prepare(src, outdir, abi=None, density=None, java=None):
+def splits_prepare(src, outdir, abi=None, density=None, java=None,
+                   sign=False, **kwargs):
+    """合并 .apks/XAPK 的 base + config 块；合并结果是个可直接打包的目录。"""
     from utils import Splits
-    return Splits.Prepare(src, outdir, abi=abi, density=density, java=java)
+    return Splits.Prepare(src, outdir, abi=abi, density=density, java=java,
+                          sign=sign, **kwargs)
 
 
 def splits_write(apkdir, outdir, abis=None, page_align=0x4000):

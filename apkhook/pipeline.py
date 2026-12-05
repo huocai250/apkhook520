@@ -184,6 +184,7 @@ class Hooker:
         self.SigHookInfo = None
         self.EntryInfo = None
         self.SplitInfo = None
+        self.SplitHost = None
         self.ComponentInfo = None
         self.Report['features'] = {
             'stealth': self.Stealth,
@@ -510,6 +511,12 @@ class Hooker:
             return None
         outdir = os.path.join(os.path.dirname(self.Paths['out_apk']),
                               'splits')
+        host_kind = (self.SplitInfo or {}).get('kind')
+        if not host_kind:
+            host_kind = (features.splits_detect(self.Args.normal_apk) or {}).get('kind')
+        if host_kind == 'apk' and self.SplitKind == 'abi':
+            # 宿主本身就是整包：没有 split_config 可合，改成「按 ABI 出多个变体」
+            return self.EmitAbiVariants(outdir)
         info = features.splits_write(
             self.Paths['apkdir'], outdir,
             abis=[self.Args.abi] if self.Args.abi else None,
@@ -530,6 +537,53 @@ class Hooker:
         else:
             self.Report['warnings'].append(f"拆分包未生成: {info.get('reason')}")
             Print.PrintInfo(f"    ! 拆分包未生成: {info.get('reason')}")
+        return info
+
+    def EmitAbiVariants(self, outdir):
+        """宿主是整包时的 ``--split abi``：按 ``lib/<abi>/`` 剔重生成多个完整包。
+
+        每个变体都是自洽 APK（含全部 dex/资源，只少了别的架构的 so），因此
+        用普通 ``adb install`` 即可，不需要 install-multiple。
+        """
+        from utils.AbiSplit import Split as SplitAbi  # 局部导入，避免循环依赖
+        info = SplitAbi(self.Paths['out_apk'], outdir,
+                        abis=[self.Args.abi] if self.Args.abi else None)
+        signed = []
+        if info.get('ok') and not self.Args.no_sign:
+            ks = self.Keystore or {}
+            keystore = (ks.get('path') or self.Args.keystore
+                        or Tools.resolve(self.Options['Keystorefile']))
+            for item in info['variants']:
+                Tools.apksigner_sign(
+                    item['path'], keystore,
+                    ks.get('store_pass') or self.Args.ks_pass or self.Options['KeystorePass'],
+                    ks.get('key_pass') or self.Args.key_pass or self.Options['KeyPass'],
+                    min_sdk=self.ManifestInfo['min_sdk'] or 21,
+                    v1=self.Args.v1, v2=self.Args.v2, v3=self.Args.v3,
+                    java=self.JavaPath)
+                signed.append(os.path.basename(item['path']))
+            Print.PrintInfo(f"    已按同一证书签名 {len(signed)} 个 ABI 变体")
+        self.SplitInfo = info
+        self.Report['splits'] = {
+            'ok': info.get('ok'),
+            'kind': 'abi-variants',
+            'outdir': outdir,
+            'abis': info.get('abis'),
+            'files': [v['name'] for v in info.get('variants') or []],
+            'signed': signed,
+            'script': info.get('script'),
+            'reason': info.get('reason'),
+        }
+        if info.get('ok'):
+            Print.PrintInfo(f"    ABI 变体: {len(info['variants'])} 个 -> {outdir}\\apk")
+            for item in info['variants']:
+                Print.PrintInfo(f"      {item['name']}  ({item['size'] / 1048576.0:.2f} MB)")
+        else:
+            reason = info.get('reason')
+            hint = {'no-native-libs': '产物里没有 lib/<abi>/，本来就是单包，无需拆分',
+                    'abi-not-found': '指定的 --abi 不在产物里'}.get(reason, reason)
+            self.Report['warnings'].append(f'按 ABI 分包未生成: {hint}')
+            Print.PrintInfo(f'    ! 按 ABI 分包未生成: {hint}')
         return info
 
     # ------------------------------------------------------------------ 环境
@@ -576,7 +630,22 @@ class Hooker:
         for key in ('work', 'apkdir', 'smali', 'msf_smali', 'payload_smali', 'wrapper_smali', 'built'):
             os.makedirs(self.Paths[key], exist_ok=True)
 
-        extracted = SafeExtractApk(self.Args.normal_apk, self.Paths['apkdir'])
+        host_kind = (features.splits_detect(self.Args.normal_apk) or {}).get('kind')
+        if host_kind in ('apks', 'xapk'):
+            merged = features.splits_prepare(
+                self.Args.normal_apk,
+                os.path.join(work, 'merged'), sign=False)
+            if not merged.get('ok'):
+                self.Fail(f"拆分包合并失败: {merged.get('reason')}")
+            self.Paths['apkdir'] = merged['merged_dir']
+            self.SplitHost = merged
+            Print.PrintInfo(
+                f"    拆分包宿主: {host_kind}，合并后 abis={merged.get('abis')} "
+                f"density={merged.get('density')} -> {merged['merged_dir']}")
+            extracted = {'files': sum(len(f) for _, _, f in os.walk(merged['merged_dir'])),
+                         'collisions': 0}
+        else:
+            extracted = SafeExtractApk(self.Args.normal_apk, self.Paths['apkdir'])
         count = extracted['files']
         self.Report['entries'] = count
         self.Report['entries_case_collisions'] = extracted['collisions']
