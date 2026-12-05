@@ -1,10 +1,50 @@
 # 更新日志
 
 本项目按「2.0 一次性重写」发布：中间迭代过的版本号（2.1、2.2.x 等）已合并，不再单独列出。
+3.1.0 起版本号与 tag 一一对应，发布说明只保留「修复了什么 / 增加了什么」。
 
 ---
 
-## 3.0.0 —— 让 2.0 的能力在 Android 10~17 上真的成立
+## 3.1.0 —— 真机联调收口（Ironclad）
+
+### 修复
+
+- **壳里 12 处判断反转**（`libs/ShellDexDir/src/com/sakuqi/steady/*.smali`）：
+  `installDex` 的隐藏 API 阶梯判断反了，`auto` 永远走进 `off` 分支；`ClassLoaderUtils.addDexFiles` 的
+  `if-lt` 写反导致表永远为空（壳打 `nothing to load` 却不报错）；`HiddenApi.find` 的 `if-nez` 写反，
+  反射拿到的是第一个**不匹配**的方法（真机报 `IllegalArgumentException: argument 1 has type String, got String[]`）；
+  `loadHostClass` 在 loader 为 null 时反而走 bootstrap loader；`attachDelegate` 的 base 判断与
+  `getDeclaredMethod` 的目标类（`Application` → `ContextWrapper`）都不对。
+- **模式 1/3 默认不再加密宿主 dex**：Android 10+ 隐藏 API 全量 deny，`DexPathList`/`LoadedApk` 注入必然失败，
+  表现为 `ClassNotFoundException: androidx.core.content.FileProvider`。默认改为明文 `classesN.dex` 交给 ART；
+  静态防护要显式 `--encrypt-dex`（仅 Android 9 及以下可靠）。
+- **`getDir("SteadyDir", 0)` / `getFilesDir()` 在 `attachBaseContext` 阶段可能返回 null**：
+  改为 `getApplicationInfo().dataDir` 派生 + `mkdirs()`，磁盘加载器同样处理（原来 null 时静默 `goto :skip`
+  还打出「payload started」，属于假成功）。
+- **保活**：`PendingIntent` 的 mutability 比较写反（SDK≥23 落到 `0x08000000`），Android 12+ 直接
+  `IllegalArgumentException`；`go()` 被 `onCreate`/`onStartCommand` 各调一次，日志出现两条 `foreground ok`。
+- **`install.py --check` 在 CI / 管道下打印中文**会 `UnicodeEncodeError` 打断体检（改为强制 UTF-8 输出）。
+- **CI**：`ubuntu-latest` 升到 26.04 后没有 Python 3.9 构建，runner 固定为 `ubuntu-22.04` / `windows-2022`；
+  源码包不再尝试打包不存在的 `BUILD` 文件。
+
+### 新增
+
+- **`.apks` / XAPK 宿主输入**：`utils/Splits.py` 的 `Prepare` 把 `base` 与匹配的 `split_config.*` 按文件级
+  覆盖合并成一个可处理目录，之后照常注入；`detect` 出的形态记在 `report.json → splits.kind`。
+- **`--split abi` 对整包宿主不再伪造 split**：改为按 `lib/<abi>/` 产出**互相独立**的变体 APK
+  （`utils/AbiSplit.py`，各自签名，普通 `adb install` 即可装）；宿主没有 so 时明确写
+  `splits.reason=no-native-libs`，不再静默假成功。
+- `report.json → splits` 新增变体清单、ABI 列表、安装脚本路径；`--json` 摘要同步带上。
+
+### 真机与自测
+
+- 两台真机逐模式验证：Xiaomi 23049PCD8G（Android 15 / SDK 35）、OPPO PEQM00（Android 13 / SDK 33），
+  `-m 1/2/3/5/6`（含内存与磁盘加载）、`--keepalive full`、`--stealth`、`--sig-bypass` 全部打通
+  （判据是 handler 收到 `#N connection` + logcat `STAGE_ALIVE`，不是「装上了没闪退」）。
+- `.apks` 宿主合并产物、`--split abi` 变体在 Android 15 上实机安装并启动成功。
+- `tests/test_e2e.py` 53 组全 PASS，且用发布出来的源码包解压后原样再跑一遍仍然全 PASS。
+
+## 3.0.0 —— 让 2.0 的能力在 Android 10~16 上真的成立
 
 ### 一句话
 
@@ -12,7 +52,7 @@
 3.0 把这些单点变成可降级的阶梯，并补上签名校验绕过、拆分包、保活全家桶、隐身、诊断与自动化交付。
 **命令行保持完全兼容**：2.x 的参数写过什么，3.0 仍然认什么，产物也仍然一样。
 
-### 运行期：隐藏 API 不再是一条路（Android 10~17）
+### 运行期：隐藏 API 不再是一条路（Android 10~16）
 
 | 问题（2.x） | 3.0 的处理 |
 |---|---|
@@ -70,7 +110,7 @@
 | 问题（2.x） | 3.0 的处理 |
 |---|---|
 | 2.x 默认把宿主 `classes*.dex` 加密进 `assets/`，运行时靠壳把它塞回 `PathClassLoader` 的 `dexElements`；而这条路径依赖的 `DexPathList`/`makePathElements`/`LoadedApk` 从 Android 10 起全是隐藏 API（`setHiddenApiExemptions` 本身也被 deny），注入必然失败，表现为「App 闪退：`ClassNotFoundException: androidx.core.content.FileProvider`」 | 默认改为**明文** `classesN.dex` 交给 ART 自己加载（任何版本都成立），壳只负责换 `Application` 与注入 payload；静态分析防护改由 `--encrypt-dex` 显式开启（仅 Android 9 及以下可靠），`report.json → dex.encrypted` 记录实际形态 |
-| 文档说「支持到 Android 17」但没人真机验证过 | 见下节真机结论 |
+| 2.0 文档声称「支持到 Android 17」，但没有任何真机证据 | 见下节真机结论（13 / 15 实测） |
 
 ### 交付与运维
 
@@ -113,7 +153,7 @@
 
 ### 已知限制
 
-- 未覆盖：Android 17、`--encrypt-dex` 在 Android 10+ 上的隐藏 API 通过率（该组合默认不启用）、`:watch` 进程被国产 ROM 清理后的实际复活速度、JobScheduler 15 分钟周期的长跑数据。
+- 未覆盖：Android 16 / 17（无实机）、`--encrypt-dex` 在 Android 10+ 上的隐藏 API 通过率（该组合默认不启用）、`:watch` 进程被国产 ROM 清理后的实际复活速度、JobScheduler 15 分钟周期的长跑数据。
 
 - `--stealth` 只改外层入口与资源名，不改壳内部类名（JNI 按名绑定）。
 
@@ -124,7 +164,7 @@
 ### 一句话
 
 最初版本（1.1）能做到「注入 + 换壳」，但在 Android 11 及以上**装不上**，装上后**打开就闪退**，MSF 会话**连上就断**；
-2.0 把这条链路从头到尾修通，并在 Android 13 / Android 17 真机上逐模式验证。
+2.0 把这条链路从头到尾修通，并在 Android 13 / 17 真机上逐模式验证（这是 2.0.0 发布时的说法；3.x 复测只用到 Android 13 / 15，见 3.1.0 节）。
 
 ### 安装期（装不上 → 能装）
 
@@ -183,7 +223,7 @@
 ### 已验证
 
 - `tests/test_e2e.py`：**41 组全 PASS**（5 种 APK 形态 × 模式 1/2/3/5/6 + 12 组回归：模式 4、`--analyze`、`--dry-run`、马甲包、`--jobs/--log`、`--quiet`、安装器体检、大小写重名条目、模式说明、兼容降级/严格、MSF 配置 TLV、stager URL 偏移、stager 补丁、保活服务）；
-- 真机矩阵（Android 13 / SDK 33 与 Android 17 / SDK 37）：`-m 2 / 4 / 5 / 6` 全部正常打开且 payload 连上；`-m 1 / 3` 仅 Android 5.0~9（Android 10+ 隐藏 API 全部 denied，实测必崩）；
+- 真机矩阵（Android 13 / SDK 33 与 Android 17 / SDK 37；此矩阵为 2.0.0 发布时的记录）：`-m 2 / 4 / 5 / 6` 全部正常打开且 payload 连上；`-m 1 / 3` 仅 Android 5.0~9（Android 10+ 隐藏 API 全部 denied，实测必崩）；
 - 后台保活：切桌面 90 秒后进程存活、`startForegroundCount=1`、TCP 连接仍在。
 
 ### 已知限制

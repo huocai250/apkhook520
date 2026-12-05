@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # -*- coding: utf-8 -*-
 """
-520ApkHook 全局配置（2.0）
+520ApkHook 全局配置（3.x）
 
 改动要点（相对 v1.1）：
   * 新增 PageAlign / StoreLibs / Compat 等 Android 15+/16KB 页相关配置；
@@ -10,13 +10,13 @@
   * 新增 ReportFile / BackupDir，方便出问题时回滚与自动化。
 """
 
-VERSION = '3.0.0'
-CODENAME = 'Hidden API Reborn'
+VERSION = '3.1.0'
+CODENAME = 'Ironclad'
 
 import os as _os
 
 # ---------------------------------------------------------------------------
-# 归属信息（2.0 起集中维护，main.py 的 banner / --version / --about /
+# 归属信息（3.x 起集中维护，main.py 的 banner / --version / --about /
 # report.json 全部读这里，改一处即可）
 # ---------------------------------------------------------------------------
 AUTHOR = 'BaoGuo'                       # 原始作者（2021 年初版 520apkhook）
@@ -26,7 +26,7 @@ MAINTAINER_EMAIL = '1332334007@qq.com'
 PROJECT_URL = 'https://github.com/huocai250/apkhook520'
 UPSTREAM_URL = 'https://github.com/cleverbao/520apkhook'
 LICENSE_NAME = 'Apache License 2.0'
-COPYRIGHT = '(c) 2021 %s; 2.0+ maintenance %s' % (AUTHOR, MAINTAINER)
+COPYRIGHT = '(c) 2021 %s; maintained by %s since 2.0' % (AUTHOR, MAINTAINER)
 
 OPTIONS = {
     'Version': VERSION,

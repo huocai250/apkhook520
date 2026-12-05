@@ -1,8 +1,8 @@
-# 520_APK_HOOK 3.0
+# 520_APK_HOOK 3.1
 
 > 把 Metasploit payload 注入任意 Android APK，重打包并重新签名。
-> 版本：**3.0.0（Hidden API Reborn）**，已在 Android 13 / 15 真机逐模式验证
-> 适用：Android 5.0 ~ 17（API 21 ~ 37，具体看所选模式，见 [兼容矩阵](#6-真机兼容矩阵)）
+> 版本：**3.1.0（Ironclad）**，已在 Android 13 / 15 真机逐模式验证
+> 适用：Android 5.0 ~ 16（API 21 ~ 36，具体看所选模式，见 [兼容矩阵](#6-真机兼容矩阵)）
 > 一键装依赖：`python install.py`（Windows 用 `install.bat`，Linux/macOS 用 `./install.sh`）
 
 ---
@@ -14,14 +14,14 @@
 1. 解包 APK，读取 `AndroidManifest.xml`（二进制 AXML，纯 Python 就地改写，不重新编码）；
    直接喂 `.apks` / XAPK 也行：先合并 `base` 与 `split_config.*` 再往下走；
 2. 按所选模式注入 payload（可选：换成加固壳、把宿主 dex 加密藏起来、加前台服务保活）；
-3. 修好 Android 11 ~ 17 的安装期/运行期硬性要求（对齐、16KB 页、targetSdk、exported）；
+3. 修好 Android 11 ~ 16 的安装期/运行期硬性要求（对齐、16KB 页、targetSdk、exported）；
 4. 用 `apksigner` 重新签名，产出 `WorkDir/AllFinish.apk` + `handler.rc` + `report.json`。
 
 ### 1.1 与最初版本（1.x）的对比
 
-| 维度 | 最初版本 1.1 | 现在 3.0 |
+| 维度 | 最初版本 1.1 | 现在 3.1 |
 |---|---|---|
-| 能装的 Android | 到 Android 10 左右（`resources.arsc` 压缩、`.so` 4KB 页对齐 → 新系统直接装不上） | **Android 11 ~ 17 可安装**（arsc STORE + 4 字节对齐、`.so` 16KB 页对齐、targetSdk 自动抬高、v1/v2/v3 签名）；Android 15 实测装机启动 |
+| 能装的 Android | 到 Android 10 左右（`resources.arsc` 压缩、`.so` 4KB 页对齐 → 新系统直接装不上） | **Android 11 ~ 16 可安装**（arsc STORE + 4 字节对齐、`.so` 16KB 页对齐、targetSdk 自动抬高、v1/v2/v3 签名）；Android 15 实测装机启动 |
 | 能跑的 Android | 装上后大概率闪退（壳里 6 处判断写反、`addDexFiles` 永远空表） | **Android 13 / 15 真机逐模式实测**（payload 真的连上 handler），见兼容矩阵 |
 | 宿主 dex | 用 baksmali→smali 往返后重编译，遇到 ktor 等库会 `IncompatibleClassChangeError` | **一个字节都不动**（模式 2/4/5/6）；模式 1/3 默认明文搬成 `classesN.dex`（3.0，任何版本都成立），要加密时显式 `--encrypt-dex` |
 | 加密 dex 放哪 | 加密后仍叫 `classesN.dex` 放根目录 → ART 打开 APK 就失败 | 放进 `assets/apkhook/dex/*.bin`，运行时解出来（仅 `--encrypt-dex`，且只有 Android 9 及以下能可靠载入） |
@@ -32,7 +32,30 @@
 | 后台存活 | 切后台几十秒就被系统回收 | 前台服务保活（模式 1/2/5/6），实测切桌面 90 秒仍在 |
 | 排障 | 崩了没有任何日志 | 壳日志 `Android/data/<包名>/files/steady.log`、注入探针 `apkhook_probe.log`、`tools/fake_handler.py` 本地验证 MSF 链路 |
 | 依赖准备 | 手工装 Python 包、自己找 JDK | `install.py` 一键体检/装依赖/下载 JDK/生成 env 脚本 |
-| 自测 | 无 | `tests/test_e2e.py` 53 组端到端用例（5 种 APK 形态 × 6 模式 + 11 组回归 + 12 组 3.0 新能力） |
+| 自测 | 无 | `tests/test_e2e.py` 53 组端到端用例（5 种 APK 形态 × 6 模式 + 11 组回归 + 12 组 3.0/3.1 新能力） |
+
+### 1.2 3.1.0 相对 3.0.0 改了什么
+
+**修复**
+
+- 壳（`libs/ShellDexDir/src/**`）里 12 处判断反转：`installDex` 的隐藏 API 阶梯永远走 off 分支、
+  `ClassLoaderUtils.addDexFiles` 永空、`HiddenApi.find` 反射拿错方法、`loadHostClass`/`attachDelegate`
+  的 null 判断反了、`getDeclaredMethod` 目标类写成 `Application`（应为 `ContextWrapper`）——
+  这些在真机上表现为「闪退 `ClassNotFoundException`」或「静默不加载」；
+- 模式 1/3 默认不再加密宿主 dex（Android 10+ 隐藏 API 全量 deny，加密宿主必然载不进来），
+  需要静态防护时显式 `--encrypt-dex`；
+- 保活：`PendingIntent` 的 mutability 判断写反导致 Android 12+ 抛 `IllegalArgumentException`；
+  `go()` 被 `onCreate`/`onStartCommand` 各调一次，logcat 出现两条 `foreground ok`；
+- `install.py --check` 在 CI/管道下打印中文会 `UnicodeEncodeError` 中断体检；
+- CI runner 固定到 `ubuntu-22.04` / `windows-2022`（`ubuntu-latest` 升到 26.04 后没有 Python 3.9 构建）。
+
+**新增**
+
+- `.apks` / XAPK 宿主输入：`Splits.Prepare` 合并 `base` + 匹配的 `split_config.*` 后再注入；
+- `--split abi` 对**整包**宿主不再伪造 `split_config`，改为按 `lib/<abi>/` 产出互相独立的
+  变体 APK（各自签名，`adb install` 单装即可），无 so 时明确写 `reason=no-native-libs`；
+- `utils/AbiSplit.py`、`report.json → splits` 记录变体清单与安装脚本；
+- 真机矩阵补齐 m2 / m5 / OPPO 侧 m1·m3·m6 系列，`Readme` 与 `CHANGELOG` 按实测结果重写。
 
 ---
 
@@ -142,11 +165,11 @@ msfconsole -r WorkDir/handler.rc
 | 模式 | 做什么 | 宿主 dex | 后台保活 | 可用 Android |
 |---|---|---|---|---|
 | `-m 1` | 换壳 + 宿主 dex 加密 + payload 加密，壳反射启动 payload | 加密搬进 assets | ✅ | **仅 5.0 ~ 9** |
-| `-m 2` | 不换壳；明文 payload dex + ContentProvider 起 payload | 逐字节不变 | ✅ | 5.0 ~ 17 |
+| `-m 2` | 不换壳；明文 payload dex + ContentProvider 起 payload | 逐字节不变 | ✅ | 5.0 ~ 16 |
 | `-m 3` | 只换壳加固，不注入 payload | 加密搬进 assets | — | **仅 5.0 ~ 9** |
-| `-m 4` | 只整备：不改功能，只修安装/运行兼容性并重签 | 逐字节不变 | — | 5.0 ~ 17 |
-| `-m 5` | 零改 dex：明文 payload 走 provider 注入 | 逐字节不变 | ✅ | 5.0 ~ 17 |
-| `-m 6` | 零改 dex + payload 加密进 `assets/apkhook/payload.bin`，运行时 `InMemoryDexClassLoader` 加载 | 逐字节不变 | ✅ | **8.0 ~ 17（推荐）** |
+| `-m 4` | 只整备：不改功能，只修安装/运行兼容性并重签 | 逐字节不变 | — | 5.0 ~ 16 |
+| `-m 5` | 零改 dex：明文 payload 走 provider 注入 | 逐字节不变 | ✅ | 5.0 ~ 16 |
+| `-m 6` | 零改 dex + payload 加密进 `assets/apkhook/payload.bin`，运行时 `InMemoryDexClassLoader` 加载 | 逐字节不变 | ✅ | **8.0 ~ 16（推荐）** |
 
 ### 4.1 怎么选
 
@@ -249,7 +272,7 @@ python utils/ApkVerifier.py WorkDir/AllFinish.apk
 python utils/ElfAlign.py check --dir some_dir
 python utils/ElfAlign.py align --dir some_dir --page-size 16384
 
-# 端到端自测：5 种 APK 形态 × 6 种模式 + 2.0/3.0 回归，共 53 组
+# 端到端自测：5 种 APK 形态 × 6 种模式 + 2.0/3.0/3.1 回归，共 53 组
 python tests/test_e2e.py            # 全量
 python tests/test_e2e.py base noapp # 只跑指定形态
 
@@ -277,9 +300,9 @@ python tools/build_shell.py         # 自动备份 .bak，并做往返自检
 | `-m 6 --stealth` | ✅ 入口类/assets/日志名/tag 全随机，JNI 不受影响 | ✅ 同上 |
 | `-m 6 --sig-bypass` | ✅ 扫到校验点并注入改写，App 正常启动 | ✅ 同上 |
 
-`-m 4`（纯重打包 + 签名）不注入任何代码，由 `tests/test_e2e.py` 的 53 组用例覆盖；其余模式都在真机上验过一遍。
+`-m 4`（纯重打包 + 签名）不注入任何代码，由 `tests/test_e2e.py` 的 53 组用例覆盖；其余模式都在真机上验过一遍。3.1 新增的 `.apks` 宿主合并与 ABI 变体、`--split abi` 也在 Xiaomi（Android 15）上装过一遍。
 
-真机上抓出来的壳侧缺陷（3.0 已修，2.x 上全套都躺在这几个坑里）：
+真机上抓出来的壳侧缺陷（v3 起已修；2.0 的壳上全套都躺在这几个坑里）：
 `installDex` 的 `if-nez/if-eqz` 反转导致 `auto` 永远走 off 分支；`ClassLoaderUtils` 的 `if-lt` 写反导致
 `addDexFiles` 永远空表；`HiddenApi.find` 的 `if-nez` 写反导致反射拿错方法；
 `loadHostClass`/`attachDelegate` 的 null 判断反转；`getDeclaredMethod` 目标类写成 `Application`（应为 `ContextWrapper`）；
@@ -350,7 +373,7 @@ UnsatisfiedLinkError     ABI 不全
 ```
 
 **Q: MSF 里 `Sending stage` 之后立刻 `not valid` / `Reason: Died`？**
-2.0 已修两处：
+2.0 起已修，3.1 保持不变：
 
 ```text
 stage 先 setReadOnly() 再 DexClassLoader   # Android 14+ 只允许从不可写文件加载代码
@@ -365,7 +388,7 @@ python tools/fake_handler.py 4444 com.apkhook.stage.Stage stage.dex
 ```
 
 **Q: 前台正常，一退后台会话就断？**
-2.0 会给模式 1/2/5/6 装一个前台服务保活：清单里写 foregroundServiceType=dataSync，并补 POST_NOTIFICATIONS 等权限。
+模式 1/2/5/6 默认会装一个前台服务保活（`--keepalive service`）：清单里写 foregroundServiceType=dataSync，并补 POST_NOTIFICATIONS 等权限；要更硬的存活手段加 `--keepalive full`（`:watch` 守护进程 + JobScheduler + AlarmManager + 开机广播）。
 
 判定两步：
 
@@ -416,7 +439,7 @@ invoke-*             只能编码 v0..v15；2 参静态方法 .locals 不要超�
 
 原作者 / 1.x 版权：BaoGuo（cleverbao@outlook.com），原项目 https://github.com/cleverbao/520apkhook ，2021 年初版，注入与加固壳的整体思路出自其手。
 
-2.0 维护：huocai250（1332334007@qq.com），本项目 https://github.com/huocai250/apkhook520 。
+3.x 维护：huocai250（1332334007@qq.com），本项目 https://github.com/huocai250/apkhook520 。
 
 版权归属保持原样；许可证沿用 Apache License 2.0。
 

@@ -1,6 +1,6 @@
-# 520ApkHook 3.0 —— 纯命令行镜像
+# 520ApkHook 3.1 —— 纯命令行镜像
 #
-#   docker build -t 520apkhook:3.0 .
+#   docker build -t 520apkhook:3.1 .
 #   docker run --rm -v "$PWD/apks:/data" -v "$PWD/out:/out" 520apkhook:3.0 \
 #          -n /data/app.apk -m 6 --lhost 192.0.2.10 --lport 4444 -o /out/app.520.apk
 #

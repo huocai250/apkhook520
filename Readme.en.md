@@ -1,12 +1,13 @@
-# 520_APK_HOOK 3.0
+# 520_APK_HOOK 3.1
 
 [中文说明](Readme.md) · [Update log](CHANGELOG.md)
 
 Take an ordinary Android APK, make the shell load your payload, re-sign it, and
-hand you a package that installs and runs on Android 5.0 – 17.
+hand you a package that installs and runs on Android 5.0 – 16 (verified
+mode-by-mode on Android 13 and 15 devices).
 
 > **Original author:** BaoGuo ([cleverbao/520apkhook](https://github.com/cleverbao/520apkhook)).
-> 2.x / 3.0 maintained by **huocai250** <1332334007@qq.com>. Apache-2.0.
+> 2.x / 3.x series maintained by **huocai250** <1332334007@qq.com>. Apache-2.0.
 >
 > For authorized testing and learning only. You are responsible for what you do
 > with the artifacts.
@@ -22,7 +23,7 @@ against "how modern a device we can run on".
 Everything is a single Python entry point — `python main.py …`. The 3.0 GUI
 (`--gui`) is only a thin shell around the exact same command line.
 
-### 1.1 What 3.0 adds over 2.0
+### 1.1 What 3.x adds over 2.0
 
 | Area | 3.0 |
 |---|---|
@@ -35,6 +36,33 @@ Everything is a single Python entry point — `python main.py …`. The 3.0 GUI
 | Stealth | `--stealth`: randomized entry class / assets dir / log name / tag, `debuggable` off, notifications use the real app label |
 | Ops | `--doctor` (install → launch → logcat → advice), `--batch DIR`, `--json` |
 | Delivery | Optional PySide6 GUI, Nuitka one-file build, Docker image, GitHub Actions CI |
+
+### 1.2 What 3.1.0 adds over 3.0.0 (Ironclad)
+
+**Fixed**
+
+- 12 inverted branch conditions inside the shell (`libs/ShellDexDir/src/**`): the hidden-API ladder
+  always fell into the `off` branch, `addDexFiles` was always empty, `HiddenApi.find` returned the
+  wrong method, `loadHostClass`/`attachDelegate` had their null checks reversed, and
+  `getDeclaredMethod` targeted `Application` instead of `ContextWrapper`. On a real device these
+  showed up as `ClassNotFoundException` crashes or as "silently loads nothing".
+- Modes 1/3 no longer encrypt the host dex by default (hidden API is fully denied on Android 10+,
+  so an encrypted host can never be loaded); opt in with `--encrypt-dex` (reliable on Android ≤ 9).
+- `getDir()`/`getFilesDir()` returning null during `attachBaseContext` made the disk loader silently
+  skip while still logging "payload started"; both paths now derive the directory from
+  `ApplicationInfo.dataDir` and `mkdirs()` it.
+- Keep-alive: `PendingIntent` mutability was inverted (crash on Android 12+), and `go()` ran twice
+  per launch (two `foreground ok` lines).
+- `install.py --check` no longer dies with `UnicodeEncodeError` when stdout is a pipe/CI.
+- CI pinned to `ubuntu-22.04` / `windows-2022` (`ubuntu-latest` moved to 26.04 without a Python 3.9 build).
+
+**Added**
+
+- `.apks` / XAPK hosts are merged (`base` + matching `split_config.*`) before injection.
+- `--split abi` on a monolithic host now produces **self-contained** variants under
+  `lib/<abi>/` (`utils/AbiSplit.py`) instead of a fake `split_config` that `install-multiple`
+  would refuse; `splits.reason=no-native-libs` when the host has no native libs.
+- `report.json → splits` lists variants, ABIs and install scripts; mirrored in the `--json` summary.
 
 ---
 
@@ -110,7 +138,7 @@ works on which Android? what to do when it fails?).
 ```bash
 python main.py --analyze -n out.apk                 # artifact inspection
 python main.py --align -n out.apk                   # 16 KB page alignment only
-python tests/test_e2e.py                            # 5 fixtures × 5 modes + 2.0/3.0 extras
+python tests/test_e2e.py                            # 5 fixtures × 6 modes + 2.0/3.x extras (53 cases)
 python tools/build_shell.py                         # rebuild shell dex from smali
 ```
 
@@ -156,7 +184,7 @@ reports sites in `report.json → sigscan`.
 ## 8. Credits & license
 
 * Original project: [cleverbao/520apkhook](https://github.com/cleverbao/520apkhook) by BaoGuo.
-* Maintenance, 2.0 rewrite and 3.0 features: huocai250.
+* Maintenance, 2.0 rewrite and 3.x features (3.0 / 3.1): huocai250.
 * Apache-2.0 — see [LICENSE](LICENSE).
 
 ## 9. Disclaimer

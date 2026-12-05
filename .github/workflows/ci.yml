@@ -87,13 +87,13 @@ jobs:
           python main.py --version
           zip -r "apkhook520-${GITHUB_REF_NAME}-src.zip" \
             main.py apkhook utils libs tools tests install.py install.bat install.sh \
-            requirements.txt Readme.md Readme.en.md CHANGELOG.md LICENSE \
+            requirements.txt Readme.md Readme.en.md CHANGELOG.md RELEASE_NOTES.md LICENSE \
             -x '**/__pycache__/*' 'tests/_build/*' 'WorkDir/*'
 
       - name: 建 Release
         uses: softprops/action-gh-release@v2
         with:
           files: apkhook520-${{ github.ref_name }}-src.zip
-          body_path: CHANGELOG.md
+          body_path: RELEASE_NOTES.md
           draft: false
           prerelease: false

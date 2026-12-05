@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # -*- coding: utf-8 -*-
-"""520ApkHook 3.0 构建主流程（打包 / 注入 / 换壳 / 整备 / 签名 / 自检）。"""
+"""520ApkHook 3.x 构建主流程（打包 / 注入 / 换壳 / 整备 / 签名 / 自检）。"""
 import json
 import os
 import shutil

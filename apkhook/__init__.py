@@ -1,12 +1,12 @@
 #!/usr/bin/python3
 # -*- coding: utf-8 -*-
-"""520ApkHook 3.0 —— 内部包（CLI 入口仍是仓库根的 main.py）。
+"""520ApkHook 3.x —— 内部包（CLI 入口仍是仓库根的 main.py）。
 
 模块划分：
     apkhook.texts     常量文案（LOGO / 模式表 / 模式说明书）
     apkhook.pipeline  构建主流程（原 Hooker）
     apkhook.cli       命令行解析与入口
-    apkhook.features  3.0 新增能力（stealth / sigscan / splits / keystore / doctor）
+    apkhook.features  3.x 能力（stealth / sigscan / splits / keystore / doctor）（stealth / sigscan / splits / keystore / doctor）
 """
 import sys
 

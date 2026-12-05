@@ -12,6 +12,7 @@ import shlex
 import subprocess
 import sys
 
+from . import VERSION
 from .texts import MODES
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -97,7 +98,7 @@ def Launch(args=None):
     class Window(QtWidgets.QMainWindow):
         def __init__(self):
             super().__init__()
-            self.setWindowTitle('520ApkHook 3.0 — 命令行之上的图形外壳')
+            self.setWindowTitle(f'520ApkHook {VERSION} — 命令行之上的图形外壳')
             self.resize(980, 720)
             self.runner = None
             self._build_ui()

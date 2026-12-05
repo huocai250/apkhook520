@@ -20,17 +20,17 @@ def ParseArgs(argv=None):
         epilog=f'''
 作者 / Credits:
   原始作者   {AUTHOR}        2021 年初版 520apkhook  {config.UPSTREAM_URL}
-  维护者     {MAINTAINER}      Android 11~17 适配 v2.x  {config.PROJECT_URL}
+  维护者     {MAINTAINER}      Android 11~16 适配 v3.x  {config.PROJECT_URL}
   许可证     {config.LICENSE_NAME}
 
 示例:
-  # 加固 + 注入，目标 Android 17 也能跑
+  # 加固 + 注入（v3 起宿主 dex 默认明文，任何版本都加载得进来）
   python main.py -n app.apk --lhost 1.2.3.4 --lport 4444 -m 1
   # 只注入 payload，不动原始 dex
   python main.py -n app.apk --lhost 1.2.3.4 --lport 4444 -m 2
   # 只加固（当脱壳/重签工具用）
   python main.py -n app.apk -m 3
-  # 只整备：不注入不换壳，只修 Android 17 兼容性并重签
+  # 只整备：不注入不换壳，只修新版 Android 兼容性并重签
   python main.py -n app.apk -m 4
   # 零改 dex 注入：不换壳、不加密宿主 dex，最不容易把 App 弄崩
   python main.py -n app.apk -m 5 --lhost 1.2.3.4 --lport 4444
@@ -41,6 +41,13 @@ def ParseArgs(argv=None):
       --rename-package com.example.newpkg --label 新名字 --jobs 4
   # 只看计划，不产生 APK
   python main.py -n app.apk -m 1 --lhost h --lport 1 --dry-run
+  # 商店拖下来的 .apks / XAPK：自动合并 base + split_config 再注入
+  python main.py -n app.apks -m 6 --lhost 1.2.3.4 --lport 4444
+  # 整包宿主按 ABI 出变体（各自的签名包，adb install 单装）
+  python main.py -n app.apk -m 6 --lhost 1.2.3.4 --lport 4444 --split abi
+  # 全套硬化：隐身 + 全保活 + 随机证书 + 签名绕过
+  python main.py -n app.apk -m 6 --lhost 1.2.3.4 --lport 4444 \\
+      --stealth --keepalive full --cert-profile random --sig-bypass
 ''')
     parser.add_argument('-n', '--normal-apk', default=None, help='目标 APK 路径')
     parser.add_argument('-m', '--mode', type=int, default=1, choices=(1, 2, 3, 4, 5, 6),
