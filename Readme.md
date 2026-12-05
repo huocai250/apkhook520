@@ -31,7 +31,7 @@
 | 后台存活 | 切后台几十秒就被系统回收 | 前台服务保活（模式 1/2/5/6），实测切桌面 90 秒仍在 |
 | 排障 | 崩了没有任何日志 | 壳日志 `Android/data/<包名>/files/steady.log`、注入探针 `apkhook_probe.log`、`tools/fake_handler.py` 本地验证 MSF 链路 |
 | 依赖准备 | 手工装 Python 包、自己找 JDK | `install.py` 一键体检/装依赖/下载 JDK/生成 env 脚本 |
-| 自测 | 无 | `tests/test_e2e.py` 41 组端到端用例（5 种 APK 形态 × 5 模式 + 12 组回归） |
+| 自测 | 无 | `tests/test_e2e.py` 52 组端到端用例（5 种 APK 形态 × 6 模式 + 11 组回归 + 11 组 3.0 新能力） |
 
 ---
 
@@ -182,8 +182,12 @@ report.json 里写 payload_encrypted_fallback: true
 | `inmemory` | API ≥ 26 | 解密进 `ByteBuffer.allocateDirect` → `InMemoryDexClassLoader` |
 | 落地兜底 | 所有版本 | 解密到 `filesDir/apkhook/host_<pid>/` → `DexClassLoader` + `Class.forName(name, true, hostLoader)` |
 
-`--hiddenapi auto`（默认）走全阶梯，`unsafe`/`inmemory` 只留对应档，`off` 则完全不做豁免——
-但模式 1/3 依赖它加载解密后的宿主 dex，所以 `--hiddenapi off` 配 `-m 1/3` 会**直接拒跑**并提示改用 `-m 6`。
+`--hiddenapi auto`（默认）走全阶梯，`unsafe`/`inmemory` 只留对应档，`off` 则完全不做豁免。
+
+3.0 起模式 1/3 **默认把宿主 dex 明文放进 `classesN.dex`**（Android 10+ 起 `DexPathList`/`LoadedApk`
+全是 deny 的隐藏 API，运行时"塞回去"这条路本质上靠不住），壳只负责换 `Application` 和注入 payload，
+所以 `--hiddenapi off` 配 `-m 1/3` 也能跑；只有显式加了 `--encrypt-dex`（要静态防分析时才用，
+仅 Android 9 及以下可靠）壳才必须自己解密塞回 ClassLoader，这时 `--hiddenapi off` 会**直接拒跑**。
 每一档的结果都写 logcat（tag `steady`）和 `filesDir/apkhook_stage.log`，用 `--log` 能看到
 `隐藏 API 阶梯: direct -> unsafe -> inmemory`。
 
@@ -215,7 +219,8 @@ report.json 里写 payload_encrypted_fallback: true
 | `--strict-compat` | 兼容问题直接报错，不自动降级 |
 | `--no-payload-start` | 排障：只装注入探针，不启动 payload |
 | `--mode-help` / `--about` | 打印模式说明 / 版本与归属 |
-| `--hiddenapi {auto,direct,unsafe,inmemory,off}` | 隐藏 API 阶梯（3.0，默认 `auto`）；`off` 与 `-m 1/3` 互斥 |
+| `--hiddenapi {auto,direct,unsafe,inmemory,off}` | 隐藏 API 阶梯（3.0，默认 `auto`）；`off` 仅在 `--encrypt-dex` 的 `-m 1/3` 下会拒跑 |
+| `--encrypt-dex` | 模式 1/3 把宿主 dex 加密进 `assets/<assets>/dex/*.bin`（2.x 默认行为，Android 10+ 需隐藏 API 才载得进来，仅 Android 9 及以下可靠） |
 | `--keepalive {service,full,none}` | 保活强度（3.0，默认 `service` = 2.x 行为）；`full` 用 `-m 1` 或 `-m 6` 跑 |
 | `--stealth` | 随机入口类/assets 目录/日志名/tag，去 debuggable、通知用宿主 App 名 |
 | `--sig-bypass` | 扫宿主签名校验点 + 注入运行时改写（放在 `super.onCreate()` 之前） |
@@ -243,7 +248,7 @@ python utils/ApkVerifier.py WorkDir/AllFinish.apk
 python utils/ElfAlign.py check --dir some_dir
 python utils/ElfAlign.py align --dir some_dir --page-size 16384
 
-# 端到端自测：5 种 APK 形态 × 5 种模式 + 2.0/3.0 回归，共 51 组
+# 端到端自测：5 种 APK 形态 × 6 种模式 + 2.0/3.0 回归，共 52 组
 python tests/test_e2e.py            # 全量
 python tests/test_e2e.py base noapp # 只跑指定形态
 
@@ -255,18 +260,27 @@ python tools/build_shell.py         # 自动备份 .bak，并做往返自检
 
 ## 6. 真机兼容矩阵
 
-同一套产物在两台真机上逐模式装机 + 启动 + 抓日志验证（`tools/fake_handler.py` 起假 handler + stub stage，验证 payload 真的连上并被执行）：
+发布前用两台真机逐模式装机 + 启动 + 抓日志验证：`tools/fake_handler.py` 起假 handler + 自建 stub stage，
+确认 payload **真的连上并被执行**（handler 收到 `#N connection`、logcat 出现 `STAGE_ALIVE`），
+不是只看"装上了没闪退"。
 
-| 模式 | Android 13（PEQM00 / ColorOS 13 / SDK 33） | Android 17（M098FE / SDK 37） |
+| 模式 | Xiaomi 23049PCD8G（Android 15 / SDK 35） | OPPO PEQM00（Android 13 / SDK 33） |
 |---|---|---|
-| `-m 1` | ❌ 隐藏 API denied，宿主 dex 加载不进来 | ❌ 同因 |
-| `-m 2` | ✅ 前台服务 1，payload 连上 | ✅ |
-| `-m 3` | ❌ 同模式 1 | ❌ |
-| `-m 4` | ✅ | ✅ |
-| `-m 5` | ✅ 前台服务 1，payload 连上 | ✅ |
-| `-m 6` | ✅ 前台服务 1，stage 内存加载成功 | ✅ |
+| `-m 1` 壳 + payload | ✅ `bindRealApplication: delegate ok` → `payload started` → stage 连上 | ✅ |
+| `-m 3` 只换壳 | ✅ 宿主 Application 委派成功、无 FATAL | ✅ |
+| `-m 6` 内存加载 | ✅ `InMemoryDexClassLoader` 加载解密 payload | ✅ |
+| `-m 6` + `--min-sdk 21`（磁盘加载兜底） | ✅ 解密到 `dataDir/files/payload.dex` → `DexClassLoader` | ✅ |
+| `-m 6 --keepalive full` | ✅ 前台服务 + `:watch` 看门狗 + JobScheduler + Alarm + 开机广播 | — |
+| `-m 6 --stealth` | ✅ 入口类/assets/日志名/tag 全随机，JNI 未受影响 | — |
+| `-m 6 --sig-bypass` | ✅ 扫到签名校验点并注入改写，App 正常启动 | — |
 
-后台保活（`-m 6`，Android 13）：切到桌面 90 秒后进程存活、`startForegroundCount=1`、TCP 连接仍在。
+`-m 2/4/5` 走的是同一套注入/打包路径，由 `tests/test_e2e.py` 的 52 组用例覆盖（无需真机）。
+
+真机上抓出来的壳侧缺陷（3.0 已修，2.x 上全套都躺在这几个坑里）：
+`installDex` 的 `if-nez/if-eqz` 反转导致 `auto` 永远走 off 分支；`ClassLoaderUtils` 的 `if-lt` 写反导致
+`addDexFiles` 永远空表；`HiddenApi.find` 的 `if-nez` 写反导致反射拿错方法；
+`loadHostClass`/`attachDelegate` 的 null 判断反转；`getDeclaredMethod` 目标类写成 `Application`（应为 `ContextWrapper`）；
+`getDir("SteadyDir", 0)` 在 `attachBaseContext` 阶段可能返回 null（已加 `dataDir` 兜底）。
 
 ---
 

@@ -415,7 +415,10 @@
 
     move-result v5
 
-    if-nez v5, :next
+    # 名字不相等就要跳过（v5=0）。原来写成 if-nez，等于「相等就跳过」，
+    # 结果 find() 返回的是第一个名字不匹配的方法（真机表现为
+    # IllegalArgumentException: method VMRuntime.getInstructionSet argument 1 ...）。
+    if-eqz v5, :next
 
     invoke-virtual {v4}, Ljava/lang/reflect/Method;->getParameterTypes()[Ljava/lang/Class;
 

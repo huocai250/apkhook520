@@ -217,13 +217,21 @@
     :ret
     return-void
 
+    # 注意：ART 的校验器会做类型合并。异常边跳回 :a1/:h1 时，若 v0 里放的是
+    # Throwable，而正常边 v0 是 String，:a1 处的 sput-object(v0 -> String 字段)
+    # 就会被判成 "register v0 has type Object but expected String" → VerifyError。
+    # 所以异常处理里必须把 v0 显式恢复成字符串，Throwable 另存别的寄存器。
     :catch_0
-    move-exception v0
+    move-exception v3
+
+    const-string v0, "apkhook"
 
     goto :a1
 
     :catch_1
-    move-exception v0
+    move-exception v3
+
+    const-string v0, "auto"
 
     goto :h1
 

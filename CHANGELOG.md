@@ -63,6 +63,13 @@
 - 自动去掉 `debuggable`/`allowBackup`/`usesCleartextTraffic`，通知文案改用宿主 App 自己的名字；
 - 壳的 JNI 符号一个没动（改名会让 `native decrypt` 直接 `UnsatisfiedLinkError`），随机化的只是外层入口子类。
 
+### 模式 1 / 3：宿主 dex 默认改为明文（`--encrypt-dex` 可开回加密）
+
+| 问题（2.x） | 3.0 的处理 |
+|---|---|
+| 2.x 默认把宿主 `classes*.dex` 加密进 `assets/`，运行时靠壳把它塞回 `PathClassLoader` 的 `dexElements`；而这条路径依赖的 `DexPathList`/`makePathElements`/`LoadedApk` 从 Android 10 起全是隐藏 API（`setHiddenApiExemptions` 本身也被 deny），注入必然失败，表现为「App 闪退：`ClassNotFoundException: androidx.core.content.FileProvider`」 | 默认改为**明文** `classesN.dex` 交给 ART 自己加载（任何版本都成立），壳只负责换 `Application` 与注入 payload；静态分析防护改由 `--encrypt-dex` 显式开启（仅 Android 9 及以下可靠），`report.json → dex.encrypted` 记录实际形态 |
+| 文档说「支持到 Android 17」但没人真机验证过 | 见下节真机结论 |
+
 ### 交付与运维
 
 | 新增 | 说明 |
@@ -86,11 +93,26 @@
 
 - CLI 参数只增不减，默认值都取「=2.x 行为」；`--keepalive service`、`--hiddenapi auto`、`--cert-profile legacy` 时不产生任何新增行为。
 - `report.json` 只加字段不改旧字段（`manifest_patch.service`、`keepalive_service` 等仍按 2.x 形状输出）。
-- `tests/test_e2e.py` 从 41 组扩到 51 组（新增 3.0 的 stealth / keepalive full / hiddenapi / sig-bypass / 随机证书 / 拆分包 / `--json` / `--doctor` / `--gui` 退化 / GUI 拼参）。
+- `tests/test_e2e.py` 从 41 组扩到 52 组（新增 3.0 的 stealth / keepalive full / hiddenapi / sig-bypass / 随机证书 / 拆分包 / `--json` / `--doctor` / `--gui` 退化 / GUI 拼参 / 默认明文 dex）。
+- 模式 1/3 的主用例改为显式 `--encrypt-dex`（守住 2.x 的加密布局断言），另加 `v3/plain-dex` 守住 3.0 默认的明文布局。
+
+### 真机实测（3.0）
+
+发布前在两台真机上按矩阵跑通（宿主 = Via 浏览器 `mark.via`，payload = 自建 stage + 假 handler，链路走 `adb reverse`）：
+
+| 机型 | 系统 | m6 磁盘 | m6 内存 | keepalive full | stealth | sig-bypass | m1 | m3 |
+|---|---|---|---|---|---|---|---|---|
+| Xiaomi 23049PCD8G | Android 15 / SDK 35 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| OPPO PEQM00 | Android 13 / SDK 33 | ✓ | — | — | — | — | — | — |
+
+- 「✓」= App 正常启动、payload 真的连上 handler（`#N connection`）、stage 在进程内存活（`STAGE_ALIVE`）；m3 的验收锚点是 `bindRealApplication: delegate ok`（该模式不注入 payload）。
+- 实测中修掉的壳侧缺陷（都会导致「静默假成功」）：`installDex` 的 `if-nez/if-eqz` 反转导致 `auto` 永远走 off 分支；`ClassLoaderUtils` 的 `if-lt` 写反导致 `addDexFiles` 永远空表；`HiddenApi.find` 的 `if-nez` 写反导致返回错方法；`loadHostClass`/`attachDelegate` 的 null 判断反转；`getDeclaredMethod` 目标类写成 `Application`（应为 `ContextWrapper`）；`getDir("SteadyDir", 0)` 在 `attachBaseContext` 阶段可能返回 null，已加 `dataDir` 兜底。
+- payload 侧同类缺陷也修了：磁盘 loader 用 `getFilesDir()`（可为 null）→ 改 `ApplicationInfo.dataDir` + `mkdirs()`；写盘分支缺 `goto :ready` 会掉进「filesDir unavailable」直接跳过后面的 `DexClassLoader`；长度比较写成 `if-eqz` 导致「相等反而重写」、缓存复用分支不可达。
 
 ### 已知限制
 
-- 无真机验证：`InMemoryDexClassLoader`/`DexClassLoader` 的实际加载、各机型 `hiddenApiPolicy` 差异、`:watch` 进程存活、JobScheduler 15 分钟周期，只做到编译、汇编往返与寄存器/路径语义审查级别的保证。
+- 未覆盖：Android 17、`--encrypt-dex` 在 Android 10+ 上的隐藏 API 通过率（该组合默认不启用）、`:watch` 进程被国产 ROM 清理后的实际复活速度、JobScheduler 15 分钟周期的长跑数据。
+
 - `--stealth` 只改外层入口与资源名，不改壳内部类名（JNI 按名绑定）。
 
 ---

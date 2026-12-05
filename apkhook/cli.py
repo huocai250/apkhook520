@@ -89,6 +89,10 @@ def ParseArgs(argv=None):
                         help='模式 1/3 壳的隐藏 API 绕过策略：auto(默认，按系统版本挑) / '
                              'direct(仅 Android≤9) / unsafe(Android 10~14) / '
                              'inmemory(Android 8+，落地 dex + DexClassLoader) / off(不绕过)')
+    parser.add_argument('--encrypt-dex', dest='encrypt_dex', action='store_true',
+                        help='把宿主 dex AES 加密进 assets，由壳在运行时解密注入（模式 1/3）。'
+                             '默认关闭：明文 classesN.dex 交给 ART 自己加载，Android 10~15 全版本可用；'
+                             '开启后依赖隐藏 API 豁免，仅 Android 9 及以下可靠')
     parser.add_argument('--keepalive', default='service',
                         choices=('service', 'full', 'none'), metavar='LEVEL',
                         help='保活强度：service(默认，只加前台服务) / '
@@ -249,12 +253,28 @@ def _RunDoctor(args):
         return 1
     result = features.doctor_run(args.normal_apk, device=args.device,
                                  java=getattr(args, 'java', None))
+    packages = result.get('package') or '-'
+    device = result.get('device') or result.get('reason') or '-'
     if not result.get('ok'):
-        sys.stderr.write(f"诊断未完成: {result.get('reason')}\n")
+        # 装不上/起不来也要给结论，不能只丢一句 reason
+        Print.PrintRule('装机诊断')
+        Print.PrintInfo(f'    device: {device}')
+        Print.PrintInfo(f'    package: {packages}')
+        Print.PrintInfo(f"    reason: {result.get('reason')}")
+        for line in result.get('lines') or []:
+            Print.PrintInfo(f'    {line}')
+        for adv in result.get('advice') or []:
+            Print.PrintInfo(f'    建议: {adv}')
+        if result.get('install_out'):
+            Print.PrintInfo(f"    安装输出: {result['install_out']}")
         return 2
     Print.PrintRule('装机诊断')
+    Print.PrintInfo(f'    device: {device}')
+    Print.PrintInfo(f'    package: {packages}')
     for line in result.get('lines') or []:
         Print.PrintInfo(f'    {line}')
+    for adv in result.get('advice') or []:
+        Print.PrintInfo(f'    建议: {adv}')
     if result.get('report'):
         Print.PrintInfo(f"    report: {result['report']}")
     return 0 if result.get('healthy', True) else 2

@@ -225,11 +225,12 @@ def build_variant(name, cfg):
     return apk
 
 
-def run_main(apk, mode):
+def run_main(apk, mode, extra=()):
     """跑 main.py；返回 (rc, output)。"""
     args = [PY, 'main.py', '-n', apk, '-m', str(mode)]
     if mode in (1, 2, 5, 6):
         args += ['--lhost', '192.0.2.00', '--lport', '4444']
+    args += list(extra)
     if mode == 6:
         # 夹具 minSdk=21，2.0 起模式 6 会自动降级为明文 payload；
         # 这里显式抬到 26，保证常规用例真的覆盖 InMemoryDexClassLoader + 加密分支。
@@ -259,6 +260,21 @@ def check_output(apk, tmpdir):
 def report_of():
     with open(os.path.join(PROJ, 'WorkDir', 'report.json'), encoding='utf-8') as fp:
         return json.load(fp)
+
+
+
+def have_device():
+    """有真机接入时，--doctor 的验收口径从「no-device」换成「给出诊断结论」。"""
+    try:
+        out = subprocess.run(['adb', 'devices'], capture_output=True,
+                             text=True, encoding='utf-8',
+                             errors='replace', timeout=20).stdout
+    except Exception:  # noqa: BLE001
+        return False
+    for line in (out or '').splitlines()[1:]:
+        if line.strip().endswith('device'):
+            return True
+    return False
 
 
 def run_main_args(apk, extra, timeout=900):
@@ -724,10 +740,18 @@ def v3_cases(failures, apk):
             problems.append(f"choice 应为 unsafe，实际 {ha.get('choice')}")
         if ha.get('ladder') != ['direct', 'unsafe']:
             problems.append(f"unsafe 阶梯应只剩 direct/unsafe，实际 {ha.get('ladder')}")
+    # 3.0 起模式 1/3 默认明文宿主 dex，关掉豁免本身不再致命；
+    # 只有显式 --encrypt-dex（壳必须自己塞 dex 回 ClassLoader）才必须拒绝
+    rc_plain, _ = run_main_args(apk, ['-m', '1', '--lhost', '192.0.2.1',
+                                      '--lport', '4444', '--hiddenapi', 'off',
+                                      '-o', os.path.join(BUILD, 'v3_hiddenapi_plain.apk')])
+    if rc_plain != 0:
+        problems.append('--hiddenapi off + 明文宿主 dex 不该失败（3.0 默认形态）')
     rc2, out2 = run_main_args(apk, ['-m', '1', '--lhost', '192.0.2.1',
-                                    '--lport', '4444', '--hiddenapi', 'off'])
+                                    '--lport', '4444', '--hiddenapi', 'off',
+                                    '--encrypt-dex'])
     if rc2 == 0:
-        problems.append('--hiddenapi off + -m 1 应当直接失败')
+        problems.append('--hiddenapi off + --encrypt-dex + -m 1 应当直接失败')
     if '隐藏 API' not in out2 and 'hiddenapi' not in out2.lower():
         problems.append('off 的报错应说明隐藏 API 不可用')
     record('v3/hiddenapi', problems)
@@ -809,6 +833,30 @@ def v3_cases(failures, apk):
                 problems.append(f'缺安装脚本: {found}')
     record('v3/split-abi', problems)
 
+    # 6.5) 模式 1 默认明文宿主 dex（3.0 默认），加密需显式 --encrypt-dex
+    rc, out = run_main_args(apk, ['-m', '1', '--lhost', '192.0.2.1',
+                                 '--lport', '4444',
+                                 '-o', os.path.join(BUILD, 'v3_plain.apk')])
+    problems = [] if rc == 0 else [f'exit={rc}']
+    if not problems:
+        rep = report()
+        placed = (rep.get('dex_layout') or {}).get('placed') or []
+        app = [d for d in placed if d.get('kind') == 'app']
+        if not app:
+            problems.append('dex_layout 里没有 app dex')
+        elif any(d.get('encrypted') for d in app):
+            problems.append('默认模式 1 不该加密宿主 dex')
+        with zipfile.ZipFile(os.path.join(BUILD, 'v3_plain.apk')) as zf:
+            names = zf.namelist()
+        crypt = [n for n in names if n.startswith('assets/apkhook/dex/')]
+        if crypt:
+            problems.append(f'默认不该产出加密 dex: {crypt}')
+        plain_root = [n for n in names if n.startswith('classes') and
+                      n.endswith('.dex')]
+        if len(plain_root) < 3:
+            problems.append(f'明文 dex 槽位不足: {plain_root}')
+    record('v3/plain-dex', problems)
+
     # 7) --json：最后一行必须是可解析的 JSON，带 exit_code
     rc, out = run_main_args(apk, ['-m', '4', '--json',
                                   '-o', os.path.join(BUILD, 'v3_json.apk')])
@@ -832,14 +880,20 @@ def v3_cases(failures, apk):
                 problems.append(f"mode 不对: {payload.get('mode')}")
     record('v3/json', problems)
 
-    # 8) --doctor：没有设备时也要给出 no-device 结论，不能抛异常
+    # 8) --doctor：有设备就走真机诊断（给结论、不抛异常），
+    #    没设备必须给出 no-device 结论
     rc, out = run_main_args(apk, ['--doctor'])
     problems = []
-    if rc == 0:
-        print('  v3/doctor: SKIP（当前有设备接入）')
+    if 'Traceback' in out:
+        problems.append('--doctor 抛异常了')
+    if have_device():
+        # 真机在线：允许失败（没装/没启动），但必须给出可读结论
+        if not any(key in out for key in ('device:', 'device=', 'healthy',
+                                          'advice', '建议', '安装')):
+            problems.append('有设备时没给出诊断结论')
+        else:
+            print('  v3/doctor: 真机诊断（有设备接入，按在线口径校验）')
     else:
-        if 'Traceback' in out:
-            problems.append('--doctor 抛异常了')
         if 'no-device' not in out and '没有可用设备' not in out:
             problems.append('没给出无设备结论')
     record('v3/doctor', problems)
@@ -898,7 +952,10 @@ def main():
         print(f'[{name}] built {os.path.basename(apk)} '
               f'({os.path.getsize(apk)} B)')
         for mode in MODES:
-            rc, output = run_main(apk, mode)
+            # 模式 1/3 从 3.0 起默认明文宿主 dex（Android 10+ 隐藏 API 不可依赖），
+            # 加密布局仍要保证可构建，所以主用例显式开 --encrypt-dex 守住旧断言。
+            extra = ['--encrypt-dex'] if mode in (1, 3) else []
+            rc, output = run_main(apk, mode, extra)
             tag = f'{name}/mode{mode}'
             if rc != 0:
                 failures.append(f'{tag}: main.py exit={rc}\n' +

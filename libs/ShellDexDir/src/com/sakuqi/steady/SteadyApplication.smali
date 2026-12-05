@@ -688,6 +688,40 @@
     .catch Ljava/lang/Throwable; {:try_start_1 .. :try_end_1} :catch_1
 
     :s3
+    if-nez v1, :fbdir
+
+    goto :dirok
+
+    # 部分机型（MIUI/ColorOS）在 attachBaseContext 阶段 getDir() 会返回 null，
+    # 原来直接 return-void 等于"静默不加载"，宿主类找不到就闪退，且日志看不到原因。
+    # 这里退回 <dataDir>/files/SteadyDir 并主动建目录。
+    :fbdir
+    :try_start_fb
+    invoke-virtual {p0}, Landroid/content/Context;->getApplicationInfo()Landroid/content/pm/ApplicationInfo;
+
+    move-result-object v2
+
+    iget-object v2, v2, Landroid/content/pm/ApplicationInfo;->dataDir:Ljava/lang/String;
+
+    new-instance v3, Ljava/io/File;
+
+    const-string v4, "files"
+
+    invoke-direct {v3, v2, v4}, Ljava/io/File;-><init>(Ljava/lang/String;Ljava/lang/String;)V
+
+    new-instance v1, Ljava/io/File;
+
+    const-string v4, "SteadyDir"
+
+    invoke-direct {v1, v3, v4}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+
+    invoke-virtual {v1}, Ljava/io/File;->mkdirs()Z
+
+    move-result v2
+    :try_end_fb
+    .catch Ljava/lang/Throwable; {:try_start_fb .. :try_end_fb} :catch_1
+
+    :dirok
     if-eqz v1, :ret
 
     new-instance v2, Ljava/io/File;
@@ -857,13 +891,18 @@
 
     move-result-object v0
 
+    # 诊断：把 meta 里读到的 hiddenapi 原值打出来（排障时最关键的一行）
+    invoke-static {v0}, Lcom/sakuqi/steady/ProxyUtils;->stage(Ljava/lang/String;)V
+
+    # 注意：比较的是 "off"，不是 "auto"。if-eqz 在「不相等」时跳到 :not_off，
+    # 落到 fall-through 才是真正选了 off，语义和下面的 "inmemory" 分支保持一致。
     const-string v1, "off"
 
     invoke-virtual {v1, v0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
 
     move-result v1
 
-    if-nez v1, :not_off
+    if-eqz v1, :not_off
 
     const-string v0, "installDex: hiddenapi=off, skip legacy"
 
@@ -878,7 +917,7 @@
 
     move-result v1
 
-    if-nez v1, :do_legacy
+    if-eqz v1, :do_legacy
 
     const-string v0, "installDex: hiddenapi=inmemory"
 
@@ -1392,7 +1431,10 @@
 
     sget-object v0, Lcom/sakuqi/steady/SteadyApplication;->hostLoader:Ljava/lang/ClassLoader;
 
-    if-nez v0, :plain
+    # hostLoader == null 说明宿主 dex 已由 ART 正常加载，直接走默认 Class.forName；
+    # 原来写成 if-nez，等于「有 hostLoader 才走默认分支」，null 时反而去
+    # Class.forName(name, true, null)（bootstrap loader）→ 必然 ClassNotFoundException。
+    if-eqz v0, :plain
 
     :try_start_0
     const/4 v1, 0x1
@@ -1857,13 +1899,18 @@
     #    就在 attachBaseContext 里建），所以这里必须显式补一次。
     #    已 attach（getBaseContext() 非空）则跳过，避免二次初始化。
     :try_start_1
-    invoke-virtual {p1}, Landroid/content/Context;->getBaseContext()Landroid/content/Context;
+    # getBaseContext 定义在 ContextWrapper 上，Context 里没有这个方法（真机报 NoSuchMethodError）
+    invoke-virtual {p1}, Landroid/content/ContextWrapper;->getBaseContext()Landroid/content/Context;
 
     move-result-object v0
 
-    if-eqz v0, :s1
+    # 已经 attach 过（getBaseContext 非空）就跳过，避免二次初始化。
+    # 原来写成 if-eqz，语义反了：非空反而往下走，重复跑一遍 attachBaseContext。
+    if-nez v0, :s1
 
-    const-class v0, Landroid/app/Application;
+    # attachBaseContext 声明在 ContextWrapper 上，Application 里没有这个方法
+    # （Android 15 真机：NoSuchMethodException android.app.Application.attachBaseContext）
+    const-class v0, Landroid/content/ContextWrapper;
 
     const-string v1, "attachBaseContext"
 
@@ -2255,6 +2302,11 @@
     invoke-virtual {v0}, Landroid/app/Application;->onCreate()V
     :try_end_9
     .catch Ljava/lang/Throwable; {:try_start_9 .. :try_end_9} :catch_9
+
+    # 真机验收锚点：宿主 Application 已经创建并跑完 onCreate
+    const-string v9, "bindRealApplication: delegate ok"
+
+    invoke-static {v9}, Lcom/sakuqi/steady/ProxyUtils;->stage(Ljava/lang/String;)V
 
     :ret
     return-void

@@ -108,7 +108,13 @@ class Hooker:
         mode = args.mode
         self.WantPayload = mode in (1, 2, 5, 6)  # 需要生成并注入 payload
         self.WantShell = mode in (1, 3)         # 换壳（Application 委派 + dex 加密）
-        self.EncryptDex = mode in (1, 3)        # dex 是否 AES 加密
+        # 宿主 dex 是否 AES 加密：只有壳把它塞进 assets 才需要加密，
+        # 而壳要把 assets 解密后的 dex 注入进程，只能靠隐藏 API
+        # （DexPathList.makePathElements / dexElements）。Android 10 起隐藏 API
+        # 全量 deny，真机上这条路必然失败 → 宿主类找不到直接闪退。
+        # 3.0 起默认「明文 classesN.dex」（ART 自己加载，任何版本都成立），
+        # 需要静态分析防护时显式 --encrypt-dex（仅 Android 9 及以下可用）。
+        self.EncryptDex = mode in (1, 3) and bool(getattr(args, 'encrypt_dex', False))
         self.RebuildAppDex = False              # 宿主 dex 一律逐字节保留
         self.ProviderMode = mode in (2, 5, 6)      # 用 ContentProvider 起 payload
         self.EncryptPayload = mode == 6         # payload 加密进 assets（内存 dex 加载）
@@ -774,7 +780,10 @@ class Hooker:
                     gen_root, self.PayloadVars, seed=self.Args.seed,
                     min_sdk=int(self.Args.min_sdk
                                 or self.ManifestInfo.get('min_sdk') or 0),
-                    strategy=self.LoaderStrategy)
+                    strategy=self.LoaderStrategy,
+                    assets_dir=self.AssetRoot(),
+                    log_name=features.stealth.LogFileName(self.StealthPlan)
+                    if self.Stealth else None)
             except TypeError:
                 # 生成器还不认识 min_sdk/strategy：低版本宿主只能退回明文 payload
                 if self.LoaderStrategy != 'memory':
@@ -805,6 +814,8 @@ class Hooker:
             invoke_payload=not getattr(self.Args, 'no_payload_start', False),
             invoke_override=invoke_override,
             start_service=keep.get('class') or None,
+            log_name=features.stealth.LogFileName(self.StealthPlan)
+            if self.Stealth else None,
         )
         info['keep'] = keep
         self.ProviderInfo = info
@@ -1528,14 +1539,20 @@ class Hooker:
 
         if self.WantShell:
             ladder = features.hiddenapi.ShellLadder(self.HiddenApi)
-            if not ladder:
-                self.Fail('模式 %d 依赖隐藏 API（DexPathList.makePathElements）来加载解密后的'
-                          '宿主 dex，而你用 --hiddenapi off 关掉了绕过；在 Android 10+ 会'
-                          '加载失败。改用 --hiddenapi auto，或换 -m 6（零改 dex + 内存加载）'
-                          % self.Args.mode)
-            Print.PrintInfo(
-                f'    隐藏 API 阶梯: {" -> ".join(ladder)}'
-                '（Android 10+ 靠 Unsafe 豁免 / 落地 dex 加载）')
+            if not ladder and self.EncryptDex:
+                # 只有「壳要自己把解密后的宿主 dex 塞回 ClassLoader」才依赖隐藏 API；
+                # 3.0 默认明文宿主 dex（ART 自己加载），关掉豁免也能跑。
+                self.Fail('模式 %d 开了 --encrypt-dex，壳需要隐藏 API'
+                          '（DexPathList.makePathElements）把解密后的宿主 dex 塞回'
+                          ' ClassLoader，而你用 --hiddenapi off 关掉了绕过；在 Android 10+ '
+                          '会加载失败。改用 --hiddenapi auto，去掉 --encrypt-dex，'
+                          '或换 -m 6（零改 dex + 内存加载）' % self.Args.mode)
+            if ladder:
+                Print.PrintInfo(
+                    f'    隐藏 API 阶梯: {" -> ".join(ladder)}'
+                    '（Android 10+ 靠 Unsafe 豁免 / 落地 dex 加载）')
+            else:
+                Print.PrintInfo('    隐藏 API: 关闭（宿主 dex 明文，不需要豁免）')
 
         try:
             self.Step('环境检查', self.CheckEnvironment)

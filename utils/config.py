@@ -13,6 +13,8 @@
 VERSION = '3.0.0'
 CODENAME = 'Hidden API Reborn'
 
+import os as _os
+
 # ---------------------------------------------------------------------------
 # 归属信息（2.0 起集中维护，main.py 的 banner / --version / --about /
 # report.json 全部读这里，改一处即可）
@@ -137,3 +139,26 @@ OPTIONS = {
         'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
     ],
 }
+
+# ---------------------------------------------------------------------------
+# 资源路径锚定：libs/ 下的 jar、dex、keystore 一律相对「本文件所在的项目根」，
+# 与调用者的 cwd 无关。
+# 以前从别的目录跑 `python D:\path\main.py` 会报「缺少文件: libs/MsfDexDir/classes.dex」，
+# 因为 config 里写的是相对路径，而 cwd 在别处。
+# WorkDir / 输出路径仍然相对 cwd（用户期望产物落在当前目录），这里只锚定随包资源。
+# ---------------------------------------------------------------------------
+_ROOT = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+_RESOURCE_KEYS = (
+    'MsfBaseDexFile',
+    'JarFilePath',
+    'Keystorefile',
+    'SteadyDexFile',
+    'SteadyLibFile',
+)
+for _key in _RESOURCE_KEYS:
+    _val = OPTIONS.get(_key)
+    if isinstance(_val, str) and _val and not _os.path.isabs(_val):
+        _cand = _os.path.normpath(_os.path.join(_ROOT, _val))
+        if _os.path.exists(_cand):
+            OPTIONS[_key] = _cand
+del _key, _val, _cand

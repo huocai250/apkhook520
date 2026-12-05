@@ -40,7 +40,9 @@
     :loop
     const/16 v1, 0xc8
 
-    if-lt v0, v1, :ret
+    # v0 从 2 数到 200；到界才退出。原来写成 if-lt，v0=2 立刻 < 200 直接返回，
+    # 结果 addDexFiles 永远是空列表、壳报 "nothing to load" 且看不到任何异常。
+    if-ge v0, v1, :ret
 
     new-instance v3, Ljava/lang/StringBuilder;
 
