@@ -797,6 +797,9 @@ HEARTBEAT = 'apkhook_heartbeat'
 KEEPALIVE_TEMPLATE = """.class public final L{package}/{keep};
 .super Landroid/app/Service;
 
+# 幂等标志：onCreate 与 onStartCommand 都会调 go()，重复 startForeground 没意义
+.field private static ok:Z
+
 .method public constructor <init>()V
     .locals 0
     invoke-direct {{p0}}, Landroid/app/Service;-><init>()V
@@ -846,6 +849,14 @@ KEEPALIVE_TEMPLATE = """.class public final L{package}/{keep};
 
 .method private go()V
     .locals 8
+    # 只做一次：service 被 startForegroundService 拉起后会先 onCreate 再 onStartCommand，
+    # 两处都调 go() 会重复 startForeground（真机上看到两条 "foreground ok"）。
+    sget-boolean v0, L{package}/{keep};->ok:Z
+    if-eqz v0, :run
+    return-void
+    :run
+    const/4 v0, 0x1
+    sput-boolean v0, L{package}/{keep};->ok:Z
     :try_start_0
     # 心跳：给 :watch 进程一个"主进程还活着"的判据（见 WATCHDOG_TEMPLATE）
     invoke-direct {{p0}}, L{package}/{keep};->beat()V
@@ -974,10 +985,12 @@ BOOT_TEMPLATE = """.class public final L{package}/{boot};
     invoke-virtual {{v0, v1, v2}}, Landroid/content/Intent;->setClassName(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;
 
     # flags：UPDATE_CURRENT(0x08000000) | (SDK>=23 ? IMMUTABLE(0x04000000) : 0)
-    # Android 12+ 不给 mutability flag 会直接抛 IllegalArgumentException。
+    # Android 12+ 不给 mutability flag 会直接抛 IllegalArgumentException，
+    # 所以是「SDK >= 23 才加 IMMUTABLE」，别把比较方向写反。
     sget v2, Landroid/os/Build$VERSION;->SDK_INT:I
     const/16 v3, 0x17
-    if-lt v2, v3, :mut
+    # SDK >= 23 才需要（也必须）带 IMMUTABLE，比较方向别写反
+    if-ge v2, v3, :mut
     const/high16 v2, 0x8000000
     goto :flags
     :mut
