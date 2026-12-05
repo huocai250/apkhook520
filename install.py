@@ -58,6 +58,14 @@ MIRRORS = {
 
 IS_WIN = os.name == 'nt'
 
+# 管道/CI 里 stdout 的编码是系统代码页（Windows cp1252/cp936），打印中文会直接
+# UnicodeEncodeError 把体检脚本打断（CI 上就踩过：只打出前几行就退出了）。
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding='utf-8', errors='replace')
+    except (AttributeError, ValueError):
+        pass
+
 
 # --------------------------------------------------------------------------- 输出
 class C:

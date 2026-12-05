@@ -426,7 +426,9 @@ def extra_cases(failures, apk):
         problems.append(f'install.py --check 异常退出 exit={proc.returncode}')
     for needle in ('Python', 'Java', 'libs/jar/baksmali.jar'):
         if needle not in out:
-            problems.append(f'体检输出缺 {needle}')
+            # 把体检脚本的实际输出带上，CI 上出问题才不用靠猜
+            tail = ' | '.join(x.strip() for x in out.splitlines()[-6:])[:400]
+            problems.append(f'体检输出缺 {needle}（exit={proc.returncode} 尾部：{tail}）')
     if proc.returncode == 0 and '== 结果汇总 ==' in out:
         problems.append('--check 通过时不应进入安装流程（不该出现结果汇总）')
     if stat_before is not None and os.path.isfile(envfile) \
