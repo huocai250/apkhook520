@@ -100,10 +100,10 @@
 
 发布前在两台真机上按矩阵跑通（宿主 = Via 浏览器 `mark.via`，payload = 自建 stage + 假 handler，链路走 `adb reverse`）：
 
-| 机型 | 系统 | m6 磁盘 | m6 内存 | keepalive full | stealth | sig-bypass | m1 | m3 |
-|---|---|---|---|---|---|---|---|---|
-| Xiaomi 23049PCD8G | Android 15 / SDK 35 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| OPPO PEQM00 | Android 13 / SDK 33 | ✓ | — | — | — | — | — | — |
+| 机型 | 系统 | m1 | m2 | m3 | m5 | m6 内存 | m6 磁盘 | keepalive full | stealth | sig-bypass |
+|---|---|---|---|---|---|---|---|---|---|
+| Xiaomi 23049PCD8G | Android 15 / SDK 35 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| OPPO PEQM00 | Android 13 / SDK 33 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
 - 「✓」= App 正常启动、payload 真的连上 handler（`#N connection`）、stage 在进程内存活（`STAGE_ALIVE`）；m3 的验收锚点是 `bindRealApplication: delegate ok`（该模式不注入 payload）。
 - 实测中修掉的壳侧缺陷（都会导致「静默假成功」）：`installDex` 的 `if-nez/if-eqz` 反转导致 `auto` 永远走 off 分支；`ClassLoaderUtils` 的 `if-lt` 写反导致 `addDexFiles` 永远空表；`HiddenApi.find` 的 `if-nez` 写反导致返回错方法；`loadHostClass`/`attachDelegate` 的 null 判断反转；`getDeclaredMethod` 目标类写成 `Application`（应为 `ContextWrapper`）；`getDir("SteadyDir", 0)` 在 `attachBaseContext` 阶段可能返回 null，已加 `dataDir` 兜底。

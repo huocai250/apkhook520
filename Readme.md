@@ -1,7 +1,7 @@
 # 520_APK_HOOK 3.0
 
 > 把 Metasploit payload 注入任意 Android APK，重打包并重新签名。
-> 版本：**2.0.0（Android 17 Ready）**
+> 版本：**3.0.0（Hidden API Reborn）**，已在 Android 13 / 15 真机逐模式验证
 > 适用：Android 5.0 ~ 17（API 21 ~ 37，具体看所选模式，见 [兼容矩阵](#6-真机兼容矩阵)）
 > 一键装依赖：`python install.py`（Windows 用 `install.bat`，Linux/macOS 用 `./install.sh`）
 
@@ -18,12 +18,12 @@
 
 ### 1.1 与最初版本（1.x）的对比
 
-| 维度 | 最初版本 1.1 | 现在 2.0 |
+| 维度 | 最初版本 1.1 | 现在 3.0 |
 |---|---|---|
-| 能装的 Android | 到 Android 10 左右（`resources.arsc` 压缩、`.so` 4KB 页对齐 → 新系统直接装不上） | **Android 11 ~ 17 可安装**（arsc STORE + 4 字节对齐、`.so` 16KB 页对齐、targetSdk 自动抬高、v1/v2/v3 签名） |
-| 能跑的 Android | 装上后大概率闪退（壳里 12 处判断写反、dex 永远加载不进来） | **Android 13 / 17 真机逐模式实测**，见兼容矩阵 |
-| 宿主 dex | 用 baksmali→smali 往返后重编译，遇到 ktor 等库会 `IncompatibleClassChangeError` | **一个字节都不动**（模式 2/4/5/6）；只有模式 1/3 会加密搬走 |
-| 加密 dex 放哪 | 加密后仍叫 `classesN.dex` 放根目录 → ART 打开 APK 就失败 | 放进 `assets/apkhook/dex/*.bin`，运行时解出来 |
+| 能装的 Android | 到 Android 10 左右（`resources.arsc` 压缩、`.so` 4KB 页对齐 → 新系统直接装不上） | **Android 11 ~ 17 可安装**（arsc STORE + 4 字节对齐、`.so` 16KB 页对齐、targetSdk 自动抬高、v1/v2/v3 签名）；Android 15 实测装机启动 |
+| 能跑的 Android | 装上后大概率闪退（壳里 6 处判断写反、`addDexFiles` 永远空表） | **Android 13 / 15 真机逐模式实测**（payload 真的连上 handler），见兼容矩阵 |
+| 宿主 dex | 用 baksmali→smali 往返后重编译，遇到 ktor 等库会 `IncompatibleClassChangeError` | **一个字节都不动**（模式 2/4/5/6）；模式 1/3 默认明文搬成 `classesN.dex`（3.0，任何版本都成立），要加密时显式 `--encrypt-dex` |
+| 加密 dex 放哪 | 加密后仍叫 `classesN.dex` 放根目录 → ART 打开 APK 就失败 | 放进 `assets/apkhook/dex/*.bin`，运行时解出来（仅 `--encrypt-dex`，且只有 Android 9 及以下能可靠载入） |
 | 大小写重名条目 | Windows/macOS 解包会互相覆盖，重打包丢 300+ 条目 → 资源错乱闪退 | `_apkhook_dup/` 隔离 + `namemap.json` 还原文件名，逐条 CRC 校验 0 差异 |
 | 注入代码 | 生成的 smali 带字面 `{p0}`、插在 `.locals` 之前 → 汇编必失败 | 注入点自动选 Application/launcher Activity，指令插在 `.locals` 之后，payload 独立 dex 避免 64K 超限 |
 | 多 dex | `classes(\d)` 正则算名字，覆盖原 dex | 按编号倒序整体 +1 改名，壳/dex 槽位严格排序 |
@@ -266,15 +266,17 @@ python tools/build_shell.py         # 自动备份 .bak，并做往返自检
 
 | 模式 | Xiaomi 23049PCD8G（Android 15 / SDK 35） | OPPO PEQM00（Android 13 / SDK 33） |
 |---|---|---|
-| `-m 1` 壳 + payload | ✅ `bindRealApplication: delegate ok` → `payload started` → stage 连上 | ✅ |
-| `-m 3` 只换壳 | ✅ 宿主 Application 委派成功、无 FATAL | ✅ |
-| `-m 6` 内存加载 | ✅ `InMemoryDexClassLoader` 加载解密 payload | ✅ |
-| `-m 6` + `--min-sdk 21`（磁盘加载兜底） | ✅ 解密到 `dataDir/files/payload.dex` → `DexClassLoader` | ✅ |
-| `-m 6 --keepalive full` | ✅ 前台服务 + `:watch` 看门狗 + JobScheduler + Alarm + 开机广播 | — |
-| `-m 6 --stealth` | ✅ 入口类/assets/日志名/tag 全随机，JNI 未受影响 | — |
-| `-m 6 --sig-bypass` | ✅ 扫到签名校验点并注入改写，App 正常启动 | — |
+| `-m 1` 壳 + payload | ✅ `delegate ok` → `payload started` → handler 收到连接 | ✅ 同上 |
+| `-m 2` provider + payload | ✅ 前台服务 + stage 连上 | ✅ 同上 |
+| `-m 3` 只换壳 | ✅ 宿主 Application 委派成功、无 FATAL | ✅ 同上 |
+| `-m 5` 注入 + 携带 so | ✅ stage 连上，`lib/**` 未被破坏 | ✅ 同上 |
+| `-m 6` 内存加载 | ✅ `InMemoryDexClassLoader` 加载解密 payload | ✅ 同上 |
+| `-m 6` 磁盘加载（`--min-sdk 21`） | ✅ 解密到 `dataDir/files/payload.dex` → `DexClassLoader` | ✅ 同上 |
+| `-m 6 --keepalive full` | ✅ 前台服务（单条 `foreground ok`）+ `:watch` + Job + Alarm + 开机广播 | ✅ 同上 |
+| `-m 6 --stealth` | ✅ 入口类/assets/日志名/tag 全随机，JNI 不受影响 | ✅ 同上 |
+| `-m 6 --sig-bypass` | ✅ 扫到校验点并注入改写，App 正常启动 | ✅ 同上 |
 
-`-m 2/4/5` 走的是同一套注入/打包路径，由 `tests/test_e2e.py` 的 52 组用例覆盖（无需真机）。
+`-m 4`（纯重打包 + 签名）不注入任何代码，由 `tests/test_e2e.py` 的 52 组用例覆盖；其余模式都在真机上验过一遍。
 
 真机上抓出来的壳侧缺陷（3.0 已修，2.x 上全套都躺在这几个坑里）：
 `installDex` 的 `if-nez/if-eqz` 反转导致 `auto` 永远走 off 分支；`ClassLoaderUtils` 的 `if-lt` 写反导致
