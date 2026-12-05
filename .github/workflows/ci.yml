@@ -87,7 +87,7 @@ jobs:
           python main.py --version
           zip -r "apkhook520-${GITHUB_REF_NAME}-src.zip" \
             main.py apkhook utils libs tools tests install.py install.bat install.sh \
-            requirements.txt Readme.md Readme.en.md CHANGELOG.md LICENSE BUILD \
+            requirements.txt Readme.md Readme.en.md CHANGELOG.md LICENSE \
             -x '**/__pycache__/*' 'tests/_build/*' 'WorkDir/*'
 
       - name: 建 Release
