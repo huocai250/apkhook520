@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: py${{ matrix.python }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ['3.9', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: CLI 冒烟（--version / --help / --mode-help）
+        shell: bash
+        run: |
+          set -e
+          python main.py --version
+          python main.py --help > /dev/null
+          python main.py --mode-help > /dev/null
+          python main.py --about > /dev/null
+
+      - name: 端到端自测
+        run: python tests/test_e2e.py
+
+      - name: 失败时收集日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-logs-${{ matrix.os }}-py${{ matrix.python }}
+          path: |
+            tests/_build/*.log
+            WorkDir/report.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  release:
+    name: 发布 v3.x
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 打包源码
+        run: |
+          python -m pip install -r requirements.txt
+          python main.py --version
+          zip -r "apkhook520-${GITHUB_REF_NAME}-src.zip" \
+            main.py apkhook utils libs tools tests install.py install.bat install.sh \
+            requirements.txt Readme.md Readme.en.md CHANGELOG.md LICENSE BUILD \
+            -x '**/__pycache__/*' 'tests/_build/*' 'WorkDir/*'
+
+      - name: 建 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: apkhook520-${{ github.ref_name }}-src.zip
+          body_path: CHANGELOG.md
+          draft: false
+          prerelease: false

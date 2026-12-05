@@ -287,12 +287,14 @@
 
 # 重写版 unZip：只解根目录 classes*.dex（壳自己的 classes.dex 不要），
 # 每个条目独立 try/catch，单条失败不影响其它条目；64KB buffer。
-.method public static unZip(Ljava/io/File;Ljava/io/File;)V
+.method public static unZipWithAssets(Ljava/io/File;Ljava/io/File;Ljava/lang/String;)V
     # 注意：invoke-* 是 35c 格式，寄存器只能编码 v0..v15（4 bit）。
-    # 本方法有 2 个参数，locals 必须 ≤14，否则 p0/p1 落到 v16/v17 装不进指令。
-    .locals 14
+    # 本方法有 3 个参数，locals 必须 ≤13，否则 p2 落到 v16 装不进指令。
+    # p2 = assets 下的子目录名（meta-data apkhook_assets，缺省 "apkhook"）。
+    .locals 13
     .param p0, "apk"    # Ljava/io/File;
     .param p1, "destDir"    # Ljava/io/File;
+    .param p2, "assetsDir"    # Ljava/lang/String;
 
     const/4 v0, 0x0
 
@@ -305,6 +307,32 @@
     invoke-virtual {p1}, Ljava/io/File;->mkdirs()Z
 
     move-result v2
+
+    # 拼出条目前缀 assets/<assetsDir>/dex/（v3 起可配置，stealth 依赖）。
+    # 用 v12 长驻这个前缀，循环里直接 startsWith 比较。
+    new-instance v12, Ljava/lang/StringBuilder;
+
+    invoke-direct {v12}, Ljava/lang/StringBuilder;-><init>()V
+
+    const-string v11, "assets/"
+
+    invoke-virtual {v12, v11}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    move-result-object v12
+
+    invoke-virtual {v12, p2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    move-result-object v12
+
+    const-string v11, "/dex/"
+
+    invoke-virtual {v12, v11}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    move-result-object v12
+
+    invoke-virtual {v12}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+
+    move-result-object v12
 
     new-instance v0, Ljava/util/zip/ZipFile;
 
@@ -341,11 +369,9 @@
 
     move-result-object v3
 
-    # 加密 dex 放在 assets/apkhook/dex/ 下（不能叫 classesN.dex，
+    # 加密 dex 放在 assets/<assetsDir>/dex/ 下（不能叫 classesN.dex，
     # 否则 ART 打开 APK 时会把它们当成真 dex，直接整包加载失败）。
-    const-string v4, "assets/apkhook/dex/"
-
-    invoke-virtual {v3, v4}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
+    invoke-virtual {v3, v12}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
 
     move-result v4
 
@@ -446,6 +472,19 @@
     const-string v11, "unZip: open apk failed"
 
     invoke-static {v11, v10}, Lcom/sakuqi/steady/ProxyUtils;->logE(Ljava/lang/String;Ljava/lang/Throwable;)V
+
+    return-void
+.end method
+
+# 兼容入口：默认资产目录 apkhook，与 v2 行为完全一致。
+.method public static unZip(Ljava/io/File;Ljava/io/File;)V
+    .locals 1
+    .param p0, "apk"    # Ljava/io/File;
+    .param p1, "destDir"    # Ljava/io/File;
+
+    const-string v0, "apkhook"
+
+    invoke-static {p0, p1, v0}, Lcom/sakuqi/steady/Zip;->unZipWithAssets(Ljava/io/File;Ljava/io/File;Ljava/lang/String;)V
 
     return-void
 .end method

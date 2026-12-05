@@ -26,11 +26,23 @@ OUT = os.path.join(ROOT, 'libs', 'ShellDexDir', 'classes.dex')
 SMALI_JAR = os.path.join(ROOT, 'libs', 'jar', 'smali.jar')
 BAKSMALI_JAR = os.path.join(ROOT, 'libs', 'jar', 'baksmali.jar')
 
-# 壳必须保留的符号：JNI 按名绑定，改名即 UnsatisfiedLinkError
+# 壳必须保留的符号：JNI 按名绑定，改名即 UnsatisfiedLinkError。
+# v3 起追加「隐藏 API 阶梯 / 落地兜底 / meta-data 配置 / 阶段日志」的入口符号，
+# 只增不减——老的三条是 JNI 契约，任何一条丢了壳就 UnsatisfiedLinkError。
 REQUIRED = [
     '.class public Lcom/sakuqi/steady/SteadyApplication;',
     '.super Landroid/app/Application;',
     '.method public native decrypt([B)[B',
+    # v3 新增：阶梯与兜底
+    '.method public static apply(Landroid/content/Context;)Z',
+    '.method private installDexLanding()V',
+    '.method private installDexInMemory()V',
+    # v3 新增：meta-data 配置（assets/hiddenapi/kdf/salt/sigsha）
+    '.class public final Lcom/sakuqi/steady/ShellConfig;',
+    '.method public static dexKey()[B',
+    # v3 新增：可变资产目录 + 阶段日志
+    '.method public static unZipWithAssets(Ljava/io/File;Ljava/io/File;Ljava/lang/String;)V',
+    '.method public static stage(Ljava/lang/String;)V',
 ]
 
 

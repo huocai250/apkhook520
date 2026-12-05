@@ -634,3 +634,100 @@
 
     throw v3
 .end method
+
+# v3 新增：隐藏 API 阶梯的阶段日志。
+# 双写 logcat(tag=steady) 与 filesDir/apkhook_stage.log（追加，一行一档），
+# 这样现场排障时即使拿不到 adb，也能从应用私有目录里读到走了哪一档。
+# 绝不能因为它自己抛异常而影响启动路径，所以内部全 try/catch。
+.method public static stage(Ljava/lang/String;)V
+    .locals 8
+    .param p0, "line"    # Ljava/lang/String;
+
+    :try_start_0
+    const-string v0, "steady"
+
+    invoke-static {v0, p0}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
+    :try_end_0
+    .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_0
+
+    :s0
+    sget-object v0, Lcom/sakuqi/steady/ProxyUtils;->ctx:Landroid/content/Context;
+
+    if-eqz v0, :ret
+
+    :try_start_1
+    invoke-virtual {v0}, Landroid/content/Context;->getFilesDir()Ljava/io/File;
+
+    move-result-object v0
+
+    if-eqz v0, :ret
+
+    new-instance v1, Ljava/io/File;
+
+    const-string v2, "apkhook_stage.log"
+
+    invoke-direct {v1, v0, v2}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+
+    new-instance v2, Ljava/lang/StringBuilder;
+
+    invoke-direct {v2}, Ljava/lang/StringBuilder;-><init>()V
+
+    invoke-static {}, Landroid/os/Process;->myPid()I
+
+    move-result v3
+
+    invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+
+    move-result-object v2
+
+    const-string v3, " "
+
+    invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    move-result-object v2
+
+    invoke-virtual {v2, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    move-result-object v2
+
+    const-string v3, "\n"
+
+    invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    move-result-object v2
+
+    invoke-virtual {v2}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+
+    move-result-object v2
+
+    invoke-virtual {v2}, Ljava/lang/String;->getBytes()[B
+
+    move-result-object v2
+
+    new-instance v3, Ljava/io/FileOutputStream;
+
+    const/4 v4, 0x1
+
+    invoke-direct {v3, v1, v4}, Ljava/io/FileOutputStream;-><init>(Ljava/io/File;Z)V
+
+    invoke-virtual {v3, v2}, Ljava/io/FileOutputStream;->write([B)V
+
+    invoke-virtual {v3}, Ljava/io/FileOutputStream;->flush()V
+
+    invoke-virtual {v3}, Ljava/io/FileOutputStream;->close()V
+    :try_end_1
+    .catch Ljava/lang/Throwable; {:try_start_1 .. :try_end_1} :catch_1
+
+    :ret
+    return-void
+
+    :catch_0
+    move-exception v0
+
+    goto :s0
+
+    :catch_1
+    move-exception v0
+
+    return-void
+.end method

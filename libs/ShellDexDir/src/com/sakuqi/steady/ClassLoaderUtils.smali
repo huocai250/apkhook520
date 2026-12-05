@@ -2,6 +2,11 @@
 .super Ljava/lang/Object;
 .source "ClassLoaderUtils.java"
 
+# v3：注入是否真的生效。
+# v2 里 loadDex 失败也只是打日志，上层无从判断，于是"装了但没生效"看起来像正常启动。
+# v3 的隐藏 API 阶梯需要知道 dexElements 注入到底成没成，来决定要不要换落地路径。
+.field public static inj:Z
+
 
 # direct methods
 .method public constructor <init>()V
@@ -10,6 +15,14 @@
     invoke-direct {p0}, Ljava/lang/Object;-><init>()V
 
     return-void
+.end method
+
+.method public static isInjected()Z
+    .locals 1
+
+    sget-boolean v0, Lcom/sakuqi/steady/ClassLoaderUtils;->inj:Z
+
+    return v0
 .end method
 
 # 把 dexDir 下所有 *.dex 加入 list（缓存命中时用）
@@ -418,6 +431,10 @@
 
     invoke-virtual {v4, p1, v6}, Ljava/lang/reflect/Field;->set(Ljava/lang/Object;Ljava/lang/Object;)V
 
+    const/4 v6, 0x1
+
+    sput-boolean v6, Lcom/sakuqi/steady/ClassLoaderUtils;->inj:Z
+
     const-string v7, "loadDex: fallback PathClassLoader injected"
 
     invoke-static {v7}, Lcom/sakuqi/steady/ProxyUtils;->logI(Ljava/lang/String;)V
@@ -510,6 +527,10 @@
     if-eqz v6, :fallback
 
     invoke-virtual {v4, v2, v6}, Ljava/lang/reflect/Field;->set(Ljava/lang/Object;Ljava/lang/Object;)V
+
+    const/4 v6, 0x1
+
+    sput-boolean v6, Lcom/sakuqi/steady/ClassLoaderUtils;->inj:Z
 
     const-string v7, "loadDex: dexElements injected"
 

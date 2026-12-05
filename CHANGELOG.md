@@ -4,6 +4,97 @@
 
 ---
 
+## 3.0.0 —— 让 2.0 的能力在 Android 10~17 上真的成立
+
+### 一句话
+
+2.0 把「装得上、打得开、连得上」修通了，但它的地基是**一条**隐藏 API 路径和**一张**内置证书；
+3.0 把这些单点变成可降级的阶梯，并补上签名校验绕过、拆分包、保活全家桶、隐身、诊断与自动化交付。
+**命令行保持完全兼容**：2.x 的参数写过什么，3.0 仍然认什么，产物也仍然一样。
+
+### 运行期：隐藏 API 不再是一条路（Android 10~17）
+
+| 问题（2.x） | 3.0 的处理 |
+|---|---|
+| 壳只靠 `DexPathList.makePathElements` 反射塞 dex；Android 9 起该方法进灰名单，部分机型直接 `NoSuchMethodException` | 改成四级阶梯，逐级降级且全程不抛：`direct`（API<29 `VMRuntime.setHiddenApiExemptions(["L"])`）→ `unsafe`（API 29~34，`getDeclaredMethods()` 枚举 + 按名与参数个数匹配 + `setAccessible` 兜底 + `invoke` 直调）→ `inmemory`（API≥26，`ByteBuffer.allocateDirect` + `InMemoryDexClassLoader`）→ **落地兜底**（任何版本：解密到 `filesDir/apkhook/host_<pid>/`，`DexClassLoader` + `Class.forName(name, true, hostLoader)`） |
+| 哪一级失败只能看崩溃栈 | 每级结果写 logcat（tag `steady`）与 `filesDir/apkhook_stage.log`，`--log` 里也能看到 `隐藏 API 阶梯: a -> b -> c` |
+| 用户不知道模式 1/3 在 Android 10+ 依赖什么 | `--hiddenapi auto\|direct\|unsafe\|inmemory\|off`；`off` 且模式 1/3 时**直接拒跑**并提示改用 `-m 6`，不再生成一个注定加载失败的包 |
+
+### 签名校验：从「只看不改」到「扫 + 改」
+
+| 问题（2.x） | 3.0 的处理 |
+|---|---|
+| 只验证自己签出来的包合法，不管宿主 App 自己有没有校验签名；重签后宿主一启动就自杀 | `utils/SigScan.py` 静态扫宿主 dex：`PackageInfo.signatures`、`getPackageInfo(..., GET_SIGNATURES)`、`MessageDigest` + SHA/MD5、证书字节常量；结果进 `report.json → sigscan`（`sites`/`expected_digests`） |
+| 没有运行时改写 | `utils/SigHook.py` 生成改写类：钩 `PackageInfo.signatures` 与 `MessageDigest.digest`，用**新证书**的指纹替换原值；`--sig-bypass` 开启 |
+| 改写点放错地方就白干 | 自动生成入口类，把改写调用放在 `super.onCreate()` **之前**（`apkhook/features/appentry.py`），并在报告里记 `entry.pre_calls` |
+
+### 拆分包：从「只认单 apk」到「.apks / XAPK / AAB 也能吃」
+
+| 问题（2.x） | 3.0 的处理 |
+|---|---|
+| 用户从商店拖下来的是 `.apks`/XAPK，里面是 base + `config.arm64_v8a`/`config.xxhdpi` 一堆块，2.x 直接当坏包 | `utils/Splits.py`：`Detect` 认出形态，`Prepare` 把 base 与匹配的 config 块按文件级覆盖合并成可处理的单目录（`resources.arsc` 只在 base 缺失时取 split 的） |
+| 产物太大，或想按机型发 | `--split abi\|density`：从成品反拆出 `base.apk` + `split_config.*.apk` + `install.sh/install.bat`（`adb install-multiple -r -t`）；自检不过自动回退成单包并标 `split_supported=false` |
+
+### 低版本与模式 6：不再退回明文
+
+| 问题（2.x） | 3.0 的处理 |
+|---|---|
+| `minSdk < 26` 时 `InMemoryDexClassLoader` 不存在，2.x 干脆把 payload 解密回明文落盘 | 新增 `strategy='disk'`：payload 仍加密进 `assets/<assets>/payload.bin`，运行时解密到 `filesDir/payload.dex`，再 `DexClassLoader` 加载；文件长度一致即复用，不重复解密 |
+| 用户不知道降级了 | `report.json → inject.loader_strategy` 写 `memory`/`disk`，CLI 打印「已自动降级为磁盘 dex 加载（payload 仍保持加密）」；`--strict-compat` 则改为**拒跑**而不是静默降级 |
+
+### 证书：从「一张内置 520.keystore」到「按构建生成」
+
+| 问题（2.x） | 3.0 的处理 |
+|---|---|
+| 所有人共用一个 keystore + 固定口令 `520ApkHook`，等于给检测方一个稳定指纹 | `--cert-profile random`（每次构建随机 DN/口令，`--seed` 可复现）、`play`（RSA4096/9125 天，冒充 Play 签名形状）、`self`（用 `--keystore/--ks-pass/--key-pass` 指定）、`legacy`（默认，行为与 2.x 完全一致） |
+| 不签名的包没法装 | `--no-sign` 仍在；随机证书失败自动退回内置证书并记 warning，不会让整条流水线断掉 |
+
+### 保活：从「一个前台服务」到「全家桶」
+
+| 问题（2.x） | 3.0 的处理 |
+|---|---|
+| 只有 `startForeground`，Android 12+ 被冻结、被系统清掉后不再起来（壳里自己都写着「Android 12~17 会被冻结」） | `--keepalive full`：前台服务（`foregroundServiceType=dataSync`）+ 看门狗（`android:process=":watch"`）+ `JobScheduler`（15 分钟，`BIND_JOB_SERVICE`）+ `AlarmManager`（`setExactAndAllowWhileIdle`）+ 开机广播（`BOOT_COMPLETED`/`MY_PACKAGE_REPLACED`/`QUICKBOOT_POWERON`） |
+| 清单里声明了 `RECEIVE_BOOT_COMPLETED` 却没有 receiver | 现在真有 receiver 了，而且组件由 `utils/ComponentTools.py` 统一追加（同名幂等），不再受 `ManifestTools.Patch` 一次只认一个 service 的限制 |
+| 关不掉 | `--keepalive service\|full\|none`，默认 `service`（=2.x 行为） |
+
+### 隐身：`--stealth`
+
+- 入口类、assets 子目录、日志文件名、logcat tag 全部按 seed 随机（`apkhook/features/stealth.py`），清单里不再出现 `com.sakuqi.steady.SteadyApplication` 这个稳定指纹；
+- 自动去掉 `debuggable`/`allowBackup`/`usesCleartextTraffic`，通知文案改用宿主 App 自己的名字；
+- 壳的 JNI 符号一个没动（改名会让 `native decrypt` 直接 `UnsatisfiedLinkError`），随机化的只是外层入口子类。
+
+### 交付与运维
+
+| 新增 | 说明 |
+|---|---|
+| `--doctor` | 装包 → 启动 → 抓 logcat → 按 10 条根因表给结论（`utils/Doctor.py`）；无设备时返回 `no-device` 而不是抛异常 |
+| `--json` | 最后一行输出机器可读 JSON（mode/features/inject/verify/warnings/errors/exit_code），可直接喂 CI |
+| `--batch DIR` | 目录批量处理，产物 `<stem>.520.apk`，汇总 `batch-report.json` |
+| `--lhost2/--lport2` | 一次生成两个 handler 段（双人/双端口回连） |
+| `--payload-file` | 用自定义 msf stage dex 代替内置 `libs/MsfDexDir/classes.dex`（仍会校验 `com/metasploit/stage` 结构） |
+| `--gui` | 可选 PySide6 界面，本质是「把 CLI 参数拼给你看再执行同一条流水线」；没装 PySide6 只提示一句，**纯命令行不受影响** |
+| `tools/build_exe.py` | Nuitka 单文件打包（`--include-data-dir=libs=libs`） |
+| `docker/Dockerfile` | `python:3.12-slim + JRE17`，挂卷跑 CLI |
+| `.github/workflows/ci.yml` | ubuntu/windows × py3.9/3.12 跑 e2e；打 `v*` tag 自动发 Release |
+| `Readme.en.md` | 英文说明 |
+
+### 结构
+
+- `main.py` 从 1499 行单文件拆成 `apkhook/`（`cli.py`、`pipeline.py`、`texts.py`、`features/*`、`gui.py`），`main.py` 只剩入口；`Hooker` 的方法链和逻辑逐行搬运，产物 SHA256 与 2.0 逐字节一致（`tests/test_e2e.py` 的 `mode4` 指纹用例守着）。
+
+### 兼容性
+
+- CLI 参数只增不减，默认值都取「=2.x 行为」；`--keepalive service`、`--hiddenapi auto`、`--cert-profile legacy` 时不产生任何新增行为。
+- `report.json` 只加字段不改旧字段（`manifest_patch.service`、`keepalive_service` 等仍按 2.x 形状输出）。
+- `tests/test_e2e.py` 从 41 组扩到 51 组（新增 3.0 的 stealth / keepalive full / hiddenapi / sig-bypass / 随机证书 / 拆分包 / `--json` / `--doctor` / `--gui` 退化 / GUI 拼参）。
+
+### 已知限制
+
+- 无真机验证：`InMemoryDexClassLoader`/`DexClassLoader` 的实际加载、各机型 `hiddenApiPolicy` 差异、`:watch` 进程存活、JobScheduler 15 分钟周期，只做到编译、汇编往返与寄存器/路径语义审查级别的保证。
+- `--stealth` 只改外层入口与资源名，不改壳内部类名（JNI 按名绑定）。
+
+---
+
 ## 2.0.0 —— 相对最初版本（1.x）的重写
 
 ### 一句话

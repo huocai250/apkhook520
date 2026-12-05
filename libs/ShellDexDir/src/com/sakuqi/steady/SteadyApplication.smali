@@ -9,6 +9,11 @@
 # static 字段：hidden API 豁免只做一次（失败也只做一次，避免反复触发异常）
 .field private static hiddenApiExempted:Z
 
+# v3：落地路径（DexClassLoader / InMemoryDexClassLoader）建出的宿主 ClassLoader。
+# 非空表示宿主 dex 没有进 PathClassLoader，bindRealApplication 必须用它加载 app_name，
+# 否则 Class.forName 只在系统 ClassLoader 里找，必然 ClassNotFoundException。
+.field public static hostLoader:Ljava/lang/ClassLoader;
+
 
 # instance fields
 .field public app_name:Ljava/lang/String;
@@ -562,19 +567,12 @@
 
     move-result-object v4
 
-    # 先走纯 Java AES（与打包端 EncryptFile.py 同 key 同模式），
-    # 失败再退回 native decrypt：老壳只依赖 so，so 一挂就全崩。
-    invoke-static {v4}, Lcom/sakuqi/steady/CryptoUtils;->decryptAes([B)[B
+    # 解密抽成 decryptOne：Java AES → （仅 kdf=0 时）native decrypt 兜底，
+    # 并把成败写进 apkhook_stage.log，方便无电脑时定位是哪一档挂了。
+    invoke-direct {p0, v2}, Lcom/sakuqi/steady/SteadyApplication;->decryptOne(Ljava/io/File;)[B
 
     move-result-object v5
 
-    if-nez v5, :have
-
-    invoke-virtual {p0, v4}, Lcom/sakuqi/steady/SteadyApplication;->decrypt([B)[B
-
-    move-result-object v5
-
-    :have
     if-nez v5, :have5
 
     const-string v6, "decryptDexes: decrypt returned null"
@@ -605,6 +603,13 @@
     invoke-virtual {v7}, Ljava/io/FileOutputStream;->flush()V
 
     invoke-virtual {v7}, Ljava/io/FileOutputStream;->close()V
+
+    # 落地路径（DexClassLoader / makePathElements）要求 dex 只读，
+    # 否则 Android 10+ 会报 "dex file is not read-only" 或直接判定不可信。
+    # setReadOnly 幂等，老路（Step2 缓存）也一起受益。
+    invoke-virtual {v6}, Ljava/io/File;->setReadOnly()Z
+
+    move-result v8
     :try_end_0
     .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_0
 
@@ -626,7 +631,12 @@
     goto :next
 .end method
 
-.method private installDex()V
+# ------------------------------------------------------------------
+# 老路（v2 行为）：解压 assets/<assets>/dex/*.bin → 解密 → dexElements 注入
+# 依赖隐藏 API（DexPathList.makePathElements / dexElements 字段），
+# Android 10+ 默认 denied，所以 v3 只把它当阶梯的第一档。
+# ------------------------------------------------------------------
+.method private installDexLegacy()V
     .locals 8
 
     const/4 v0, 0x0
@@ -712,7 +722,11 @@
 
     :fresh
     :try_start_2
-    invoke-static {v0, v2}, Lcom/sakuqi/steady/Zip;->unZip(Ljava/io/File;Ljava/io/File;)V
+    invoke-static {}, Lcom/sakuqi/steady/ShellConfig;->getAssets()Ljava/lang/String;
+
+    move-result-object v6
+
+    invoke-static {v0, v2, v6}, Lcom/sakuqi/steady/Zip;->unZipWithAssets(Ljava/io/File;Ljava/io/File;Ljava/lang/String;)V
     :try_end_2
     .catch Ljava/lang/Throwable; {:try_start_2 .. :try_end_2} :catch_2
 
@@ -801,6 +815,611 @@
     invoke-static {v7, v6}, Lcom/sakuqi/steady/ProxyUtils;->logE(Ljava/lang/String;Ljava/lang/Throwable;)V
 
     goto :ret
+.end method
+
+
+# ------------------------------------------------------------------
+# v3 编排器（installDex 的真身）
+#
+# 阶梯（任何一档失败都只写日志并继续下一档，绝不中断启动）：
+#   0) 读 meta-data（ShellConfig.load）
+#   1) HiddenApi.apply：auto 时 <29 走 direct，>=29 走 unsafe；off/inmemory 跳过
+#   2) 老路 installDexLegacy：unzip → 解密 → dexElements 注入（依赖隐藏 API）
+#   3) installDexInMemory（API>=26）：解密后的 dex 直接进 InMemoryDexClassLoader
+#   4) installDexLanding：落地 filesDir/apkhook/host_<pid>/dex + DexClassLoader
+#      —— 全程不碰隐藏 API，Android 10~15 实测路径，v3 的最终兜底
+# 只要 3/4 成功，hostLoader 非空，bindRealApplication 就会用它加载宿主 Application。
+# ------------------------------------------------------------------
+.method private installDex()V
+    .locals 6
+
+    :try_start_cfg
+    invoke-virtual {p0}, Landroid/content/ContextWrapper;->getBaseContext()Landroid/content/Context;
+
+    move-result-object v0
+
+    # getBaseContext() 为空时退回 p0（两者都是 Context，ShellConfig 只用来读 meta-data）
+    if-nez v0, :cfg
+
+    move-object v0, p0
+
+    :cfg
+    invoke-static {v0}, Lcom/sakuqi/steady/ShellConfig;->load(Landroid/content/Context;)V
+    :try_end_cfg
+    .catch Ljava/lang/Throwable; {:try_start_cfg .. :try_end_cfg} :catch_cfg
+
+    :cfg_ok
+    const-string v0, "installDex: config loaded"
+
+    invoke-static {v0}, Lcom/sakuqi/steady/ProxyUtils;->stage(Ljava/lang/String;)V
+
+    invoke-static {}, Lcom/sakuqi/steady/ShellConfig;->getHiddenApi()Ljava/lang/String;
+
+    move-result-object v0
+
+    const-string v1, "off"
+
+    invoke-virtual {v1, v0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v1
+
+    if-nez v1, :not_off
+
+    const-string v0, "installDex: hiddenapi=off, skip legacy"
+
+    invoke-static {v0}, Lcom/sakuqi/steady/ProxyUtils;->stage(Ljava/lang/String;)V
+
+    goto :mem_start
+
+    :not_off
+    const-string v1, "inmemory"
+
+    invoke-virtual {v1, v0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v1
+
+    if-nez v1, :do_legacy
+
+    const-string v0, "installDex: hiddenapi=inmemory"
+
+    invoke-static {v0}, Lcom/sakuqi/steady/ProxyUtils;->stage(Ljava/lang/String;)V
+
+    goto :mem_start
+
+    :do_legacy
+    # auto 的版本分支在 HiddenApi 内部决定（direct / unsafe）
+    invoke-static {p0}, Lcom/sakuqi/steady/HiddenApi;->apply(Landroid/content/Context;)Z
+
+    invoke-direct {p0}, Lcom/sakuqi/steady/SteadyApplication;->installDexLegacy()V
+
+    invoke-static {}, Lcom/sakuqi/steady/ClassLoaderUtils;->isInjected()Z
+
+    move-result v1
+
+    if-nez v1, :injected
+
+    const-string v1, "installDex: legacy inject failed, next stage"
+
+    invoke-static {v1}, Lcom/sakuqi/steady/ProxyUtils;->stage(Ljava/lang/String;)V
+
+    :mem_start
+    invoke-direct {p0}, Lcom/sakuqi/steady/SteadyApplication;->installDexInMemory()V
+
+    sget-object v1, Lcom/sakuqi/steady/SteadyApplication;->hostLoader:Ljava/lang/ClassLoader;
+
+    if-eqz v1, :ret
+
+    const-string v1, "installDex: inmemory unavailable, landing"
+
+    invoke-static {v1}, Lcom/sakuqi/steady/ProxyUtils;->stage(Ljava/lang/String;)V
+
+    invoke-direct {p0}, Lcom/sakuqi/steady/SteadyApplication;->installDexLanding()V
+
+    :ret
+    return-void
+
+    :injected
+    const-string v1, "installDex: legacy inject ok"
+
+    invoke-static {v1}, Lcom/sakuqi/steady/ProxyUtils;->stage(Ljava/lang/String;)V
+
+    return-void
+
+    :catch_cfg
+    move-exception v0
+
+    const-string v1, "installDex: config load failed, use defaults"
+
+    invoke-static {v1, v0}, Lcom/sakuqi/steady/ProxyUtils;->logE(Ljava/lang/String;Ljava/lang/Throwable;)V
+
+    goto :cfg_ok
+.end method
+
+
+# ------------------------------------------------------------------
+# 内存版：解密后的 dex 直接进 InMemoryDexClassLoader（API 26+）
+# 不落盘、不碰隐藏 API，是模式 6 loader 的同款手法，只是这里的 parent
+# 是壳自己的 ClassLoader，宿主 Application 随后由 hostLoader 加载。
+# ------------------------------------------------------------------
+.method private installDexInMemory()V
+    .locals 14
+
+    :try_start_0
+    sget v0, Landroid/os/Build$VERSION;->SDK_INT:I
+
+    const/16 v1, 0x1a
+
+    if-ge v0, v1, :skip
+
+    invoke-virtual {p0}, Landroid/content/Context;->getFilesDir()Ljava/io/File;
+
+    move-result-object v1
+
+    if-nez v1, :skip
+
+    new-instance v2, Ljava/io/File;
+
+    const-string v0, "apkhook"
+
+    invoke-direct {v2, v1, v0}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+
+    invoke-virtual {v2}, Ljava/io/File;->mkdirs()Z
+
+    new-instance v3, Ljava/lang/StringBuilder;
+
+    invoke-direct {v3}, Ljava/lang/StringBuilder;-><init>()V
+
+    const-string v0, "mem_"
+
+    invoke-virtual {v3, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    move-result-object v3
+
+    invoke-static {}, Landroid/os/Process;->myPid()I
+
+    move-result v0
+
+    invoke-virtual {v3, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+
+    move-result-object v3
+
+    invoke-virtual {v3}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+
+    move-result-object v0
+
+    new-instance v3, Ljava/io/File;
+
+    invoke-direct {v3, v2, v0}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+
+    invoke-static {v3}, Lcom/sakuqi/steady/Zip;->deleteFile(Ljava/io/File;)V
+
+    invoke-virtual {v3}, Ljava/io/File;->mkdirs()Z
+
+    const-string v0, "app"
+
+    new-instance v4, Ljava/io/File;
+
+    invoke-direct {v4, v3, v0}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+
+    invoke-virtual {v4}, Ljava/io/File;->mkdirs()Z
+
+    const-string v0, "dex"
+
+    new-instance v5, Ljava/io/File;
+
+    invoke-direct {v5, v3, v0}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+
+    invoke-virtual {v5}, Ljava/io/File;->mkdirs()Z
+
+    invoke-virtual {p0}, Landroid/content/Context;->getApplicationInfo()Landroid/content/pm/ApplicationInfo;
+
+    move-result-object v0
+
+    if-eqz v0, :no_apk
+
+    iget-object v0, v0, Landroid/content/pm/ApplicationInfo;->sourceDir:Ljava/lang/String;
+
+    new-instance v6, Ljava/io/File;
+
+    invoke-direct {v6, v0}, Ljava/io/File;-><init>(Ljava/lang/String;)V
+
+    goto :have_apk
+
+    :no_apk
+    const/4 v6, 0x0
+
+    :have_apk
+    if-nez v6, :skip
+
+    invoke-static {}, Lcom/sakuqi/steady/ShellConfig;->getAssets()Ljava/lang/String;
+
+    move-result-object v0
+
+    invoke-static {v6, v4, v0}, Lcom/sakuqi/steady/Zip;->unZipWithAssets(Ljava/io/File;Ljava/io/File;Ljava/lang/String;)V
+
+    invoke-direct {p0, v4, v5}, Lcom/sakuqi/steady/SteadyApplication;->decryptDexes(Ljava/io/File;Ljava/io/File;)V
+
+    # 收集 classesN.dex → ByteBuffer[]（必须是 direct buffer，
+    # ByteBuffer.wrap 出来的是 heap buffer，InMemoryDexClassLoader 会 Bad range）
+    new-instance v11, Ljava/util/ArrayList;
+
+    invoke-direct {v11}, Ljava/util/ArrayList;-><init>()V
+
+    const/4 v7, 0x2
+
+    const/4 v8, 0x0
+
+    const/4 v9, 0x0
+
+    const/4 v10, 0x0
+
+    const/4 v12, 0x0
+
+    const/4 v13, 0x0
+
+    :loop
+    const/16 v0, 0xc8
+
+    if-ge v7, v0, :build
+
+    new-instance v9, Ljava/lang/StringBuilder;
+
+    invoke-direct {v9}, Ljava/lang/StringBuilder;-><init>()V
+
+    const-string v0, "classes"
+
+    invoke-virtual {v9, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    move-result-object v9
+
+    invoke-virtual {v9, v7}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+
+    move-result-object v9
+
+    const-string v0, ".dex"
+
+    invoke-virtual {v9, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    move-result-object v9
+
+    invoke-virtual {v9}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+
+    move-result-object v8
+
+    new-instance v10, Ljava/io/File;
+
+    invoke-direct {v10, v5, v8}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+
+    invoke-virtual {v10}, Ljava/io/File;->exists()Z
+
+    move-result v0
+
+    if-eqz v0, :next
+
+    invoke-static {v10}, Lcom/sakuqi/steady/ProxyUtils;->getBytes(Ljava/io/File;)[B
+
+    move-result-object v12
+
+    if-eqz v12, :next
+
+    array-length v0, v12
+
+    invoke-static {v0}, Ljava/nio/ByteBuffer;->allocateDirect(I)Ljava/nio/ByteBuffer;
+
+    move-result-object v13
+
+    invoke-virtual {v13, v12}, Ljava/nio/ByteBuffer;->put([B)Ljava/nio/ByteBuffer;
+
+    move-result-object v13
+
+    const/4 v0, 0x0
+
+    invoke-virtual {v13, v0}, Ljava/nio/ByteBuffer;->position(I)Ljava/nio/ByteBuffer;
+
+    move-result-object v13
+
+    invoke-virtual {v11, v13}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z
+
+    :next
+    add-int/lit8 v7, v7, 0x1
+
+    goto :loop
+
+    :build
+    invoke-virtual {v11}, Ljava/util/ArrayList;->size()I
+
+    move-result v7
+
+    if-nez v7, :skip
+
+    new-array v8, v7, [Ljava/nio/ByteBuffer;
+
+    const/4 v9, 0x0
+
+    :fill
+    if-ge v9, v7, :mk
+
+    invoke-virtual {v11, v9}, Ljava/util/ArrayList;->get(I)Ljava/lang/Object;
+
+    move-result-object v10
+
+    check-cast v10, Ljava/nio/ByteBuffer;
+
+    aput-object v10, v8, v9
+
+    add-int/lit8 v9, v9, 0x1
+
+    goto :fill
+
+    :mk
+    new-instance v10, Ldalvik/system/InMemoryDexClassLoader;
+
+    invoke-virtual {p0}, Landroid/content/Context;->getClassLoader()Ljava/lang/ClassLoader;
+
+    move-result-object v12
+
+    invoke-direct {v10, v8, v12}, Ldalvik/system/InMemoryDexClassLoader;-><init>([Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V
+
+    sput-object v10, Lcom/sakuqi/steady/SteadyApplication;->hostLoader:Ljava/lang/ClassLoader;
+
+    const-string v0, "installDexInMemory: ok"
+
+    invoke-static {v0}, Lcom/sakuqi/steady/ProxyUtils;->stage(Ljava/lang/String;)V
+    :try_end_0
+    .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_0
+
+    :skip
+    return-void
+
+    :catch_0
+    move-exception v0
+
+    const-string v1, "installDexInMemory: failed, fall back to landing"
+
+    invoke-static {v1, v0}, Lcom/sakuqi/steady/ProxyUtils;->logE(Ljava/lang/String;Ljava/lang/Throwable;)V
+
+    const/4 v0, 0x0
+
+    sput-object v0, Lcom/sakuqi/steady/SteadyApplication;->hostLoader:Ljava/lang/ClassLoader;
+
+    return-void
+.end method
+
+
+# ------------------------------------------------------------------
+# 落地版：解密后的 dex 写到 filesDir/apkhook/host_<pid>/dex，
+# 再 new DexClassLoader(dir, filesDir, null, shellClassLoader)。
+# 全程只用公开 API，不需要隐藏 API 豁免，是 v3 的最终兜底。
+# ------------------------------------------------------------------
+.method private installDexLanding()V
+    .locals 10
+
+    :try_start_0
+    invoke-virtual {p0}, Landroid/content/Context;->getApplicationInfo()Landroid/content/pm/ApplicationInfo;
+
+    move-result-object v0
+
+    if-eqz v0, :no_apk
+
+    iget-object v0, v0, Landroid/content/pm/ApplicationInfo;->sourceDir:Ljava/lang/String;
+
+    new-instance v1, Ljava/io/File;
+
+    invoke-direct {v1, v0}, Ljava/io/File;-><init>(Ljava/lang/String;)V
+
+    goto :have_apk
+
+    :no_apk
+    const/4 v1, 0x0
+
+    :have_apk
+    invoke-virtual {p0}, Landroid/content/Context;->getFilesDir()Ljava/io/File;
+
+    move-result-object v2
+
+    if-eqz v1, :skip
+
+    if-nez v2, :skip
+
+    const-string v0, "apkhook"
+
+    new-instance v3, Ljava/io/File;
+
+    invoke-direct {v3, v2, v0}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+
+    invoke-virtual {v3}, Ljava/io/File;->mkdirs()Z
+
+    new-instance v4, Ljava/lang/StringBuilder;
+
+    invoke-direct {v4}, Ljava/lang/StringBuilder;-><init>()V
+
+    const-string v0, "host_"
+
+    invoke-virtual {v4, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    move-result-object v4
+
+    invoke-static {}, Landroid/os/Process;->myPid()I
+
+    move-result v0
+
+    invoke-virtual {v4, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+
+    move-result-object v4
+
+    invoke-virtual {v4}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+
+    move-result-object v0
+
+    new-instance v4, Ljava/io/File;
+
+    invoke-direct {v4, v3, v0}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+
+    invoke-static {v4}, Lcom/sakuqi/steady/Zip;->deleteFile(Ljava/io/File;)V
+
+    invoke-virtual {v4}, Ljava/io/File;->mkdirs()Z
+
+    const-string v0, "app"
+
+    new-instance v5, Ljava/io/File;
+
+    invoke-direct {v5, v4, v0}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+
+    invoke-virtual {v5}, Ljava/io/File;->mkdirs()Z
+
+    # 注意：decryptDexes 会先清空 dexDir，所以密文目录(app)与产物目录(dex)必须分开
+    const-string v0, "dex"
+
+    new-instance v6, Ljava/io/File;
+
+    invoke-direct {v6, v4, v0}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+
+    invoke-virtual {v6}, Ljava/io/File;->mkdirs()Z
+
+    invoke-static {}, Lcom/sakuqi/steady/ShellConfig;->getAssets()Ljava/lang/String;
+
+    move-result-object v0
+
+    invoke-static {v1, v5, v0}, Lcom/sakuqi/steady/Zip;->unZipWithAssets(Ljava/io/File;Ljava/io/File;Ljava/lang/String;)V
+
+    invoke-direct {p0, v5, v6}, Lcom/sakuqi/steady/SteadyApplication;->decryptDexes(Ljava/io/File;Ljava/io/File;)V
+
+    new-instance v7, Ldalvik/system/DexClassLoader;
+
+    invoke-virtual {v6}, Ljava/io/File;->getAbsolutePath()Ljava/lang/String;
+
+    move-result-object v8
+
+    invoke-virtual {v2}, Ljava/io/File;->getAbsolutePath()Ljava/lang/String;
+
+    move-result-object v9
+
+    const/4 v3, 0x0
+
+    invoke-virtual {p0}, Landroid/content/Context;->getClassLoader()Ljava/lang/ClassLoader;
+
+    move-result-object v0
+
+    invoke-direct {v7, v8, v9, v3, v0}, Ldalvik/system/DexClassLoader;-><init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/ClassLoader;)V
+
+    sput-object v7, Lcom/sakuqi/steady/SteadyApplication;->hostLoader:Ljava/lang/ClassLoader;
+
+    const-string v0, "installDexLanding: ok"
+
+    invoke-static {v0}, Lcom/sakuqi/steady/ProxyUtils;->stage(Ljava/lang/String;)V
+    :try_end_0
+    .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_0
+
+    :skip
+    return-void
+
+    :catch_0
+    move-exception v0
+
+    const-string v1, "installDexLanding: failed"
+
+    invoke-static {v1, v0}, Lcom/sakuqi/steady/ProxyUtils;->logE(Ljava/lang/String;Ljava/lang/Throwable;)V
+
+    const/4 v0, 0x0
+
+    sput-object v0, Lcom/sakuqi/steady/SteadyApplication;->hostLoader:Ljava/lang/ClassLoader;
+
+    return-void
+.end method
+
+
+# ------------------------------------------------------------------
+# 单个 classesN.bin → 解密后的 dex 字节
+# kdf=2 时 native decrypt([B)[B 用的是 .so 里写死的静态 key（不是派生 key），
+# 对它来说密文一定解错，所以只有 kdf=0 才让它兜底。
+# ------------------------------------------------------------------
+.method private decryptOne(Ljava/io/File;)[B
+    .locals 4
+    .param p1, "src"    # Ljava/io/File;
+
+    const/4 v0, 0x0
+
+    :try_start_0
+    invoke-static {p1}, Lcom/sakuqi/steady/ProxyUtils;->getBytes(Ljava/io/File;)[B
+
+    move-result-object v1
+
+    if-nez v1, :ret
+
+    invoke-static {v1}, Lcom/sakuqi/steady/CryptoUtils;->decryptAes([B)[B
+
+    move-result-object v0
+
+    if-nez v0, :have
+
+    invoke-static {}, Lcom/sakuqi/steady/ShellConfig;->getKdf()I
+
+    move-result v2
+
+    if-nez v2, :have
+
+    invoke-virtual {p0, v1}, Lcom/sakuqi/steady/SteadyApplication;->decrypt([B)[B
+
+    move-result-object v0
+
+    :have
+    :try_end_0
+    .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_0
+
+    :ret
+    return-object v0
+
+    :catch_0
+    move-exception v1
+
+    const-string v2, "decryptOne: failed, skip this dex"
+
+    invoke-static {v2, v1}, Lcom/sakuqi/steady/ProxyUtils;->logE(Ljava/lang/String;Ljava/lang/Throwable;)V
+
+    const/4 v0, 0x0
+
+    return-object v0
+.end method
+
+
+# ------------------------------------------------------------------
+# 宿主 Application 的加载点：hostLoader 非空时必须用它，
+# 否则 Class.forName 只在系统 ClassLoader 链里找，必然找不到。
+# ------------------------------------------------------------------
+.method private static loadHostClass(Ljava/lang/String;)Ljava/lang/Class;
+    .locals 2
+    .param p0, "name"    # Ljava/lang/String;
+
+    sget-object v0, Lcom/sakuqi/steady/SteadyApplication;->hostLoader:Ljava/lang/ClassLoader;
+
+    if-nez v0, :plain
+
+    :try_start_0
+    const/4 v1, 0x1
+
+    invoke-static {p0, v1, v0}, Ljava/lang/Class;->forName(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;
+
+    move-result-object v0
+
+    return-object v0
+    :try_end_0
+    .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_0
+
+    :plain
+    invoke-static {p0}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;
+
+    move-result-object v0
+
+    return-object v0
+
+    :catch_0
+    move-exception v0
+
+    const-string v1, "loadHostClass: hostLoader miss, retry default"
+
+    invoke-static {v1, v0}, Lcom/sakuqi/steady/ProxyUtils;->logE(Ljava/lang/String;Ljava/lang/Throwable;)V
+
+    goto :plain
 .end method
 
 
@@ -1074,7 +1693,12 @@
     invoke-super {p0, p1}, Landroid/app/Application;->attachBaseContext(Landroid/content/Context;)V
 
     :try_start_0
-    invoke-static {}, Lcom/sakuqi/steady/SteadyApplication;->exemptHiddenApi()V
+    # 隐藏 API 豁免统一交给 installDex → HiddenApi.apply 按 meta-data
+    # apkhook_hiddenapi 决策（auto/direct/unsafe/inmemory/off）；
+    # 这里只留一条阶段日志，off 模式下不再无条件豁免。
+    const-string v0, "attachBaseContext: shell attach start"
+
+    invoke-static {v0}, Lcom/sakuqi/steady/ProxyUtils;->stage(Ljava/lang/String;)V
     :try_end_0
     .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_0
 
@@ -1228,7 +1852,56 @@
     .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_0
 
     :s0
-    # 2) 说明：Application.attach(Context) 内部会 `attachBaseContext(context)`，
+    # 2) 落地/内存 ClassLoader 路径下，宿主 Application 是 newInstance 出来的，
+    #    没经过 ActivityThread，base Context 还是空的（Tinker/加固壳的 ApplicationLike
+    #    就在 attachBaseContext 里建），所以这里必须显式补一次。
+    #    已 attach（getBaseContext() 非空）则跳过，避免二次初始化。
+    :try_start_1
+    invoke-virtual {p1}, Landroid/content/Context;->getBaseContext()Landroid/content/Context;
+
+    move-result-object v0
+
+    if-eqz v0, :s1
+
+    const-class v0, Landroid/app/Application;
+
+    const-string v1, "attachBaseContext"
+
+    const/4 v2, 0x1
+
+    new-array v2, v2, [Ljava/lang/Class;
+
+    const/4 v3, 0x0
+
+    const-class v4, Landroid/content/Context;
+
+    aput-object v4, v2, v3
+
+    invoke-virtual {v0, v1, v2}, Ljava/lang/Class;->getDeclaredMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+
+    move-result-object v0
+
+    const/4 v1, 0x1
+
+    invoke-virtual {v0, v1}, Ljava/lang/reflect/Method;->setAccessible(Z)V
+
+    const/4 v1, 0x1
+
+    new-array v1, v1, [Ljava/lang/Object;
+
+    const/4 v2, 0x0
+
+    aput-object p2, v1, v2
+
+    invoke-virtual {v0, p1, v1}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
+
+    const-string v0, "attachDelegate: attachBaseContext() invoked"
+
+    invoke-static {v0}, Lcom/sakuqi/steady/ProxyUtils;->stage(Ljava/lang/String;)V
+    :try_end_1
+    .catch Ljava/lang/Throwable; {:try_start_1 .. :try_end_1} :catch_1
+
+    # 3) 说明：Application.attach(Context) 内部会 `attachBaseContext(context)`，
     #    所以被代理 Application 的 attachBaseContext 已经执行过了（Tinker 的
     #    ApplicationLike 就是在那里面建的）。这里**不能**再调一次，否则 Tinker
     #    会二次初始化 ApplicationLike。
@@ -1460,7 +2133,8 @@
     :try_start_1
     iget-object v2, p0, Lcom/sakuqi/steady/SteadyApplication;->app_name:Ljava/lang/String;
 
-    invoke-static {v2}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;
+    # hostLoader 非空（落地/内存路径）时必须用它加载宿主类
+    invoke-static {v2}, Lcom/sakuqi/steady/SteadyApplication;->loadHostClass(Ljava/lang/String;)Ljava/lang/Class;
 
     move-result-object v2
 

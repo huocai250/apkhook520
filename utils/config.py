@@ -10,8 +10,8 @@
   * 新增 ReportFile / BackupDir，方便出问题时回滚与自动化。
 """
 
-VERSION = '2.0.0'
-CODENAME = 'Android 17 Ready'
+VERSION = '3.0.0'
+CODENAME = 'Hidden API Reborn'
 
 # ---------------------------------------------------------------------------
 # 归属信息（2.0 起集中维护，main.py 的 banner / --version / --about /

