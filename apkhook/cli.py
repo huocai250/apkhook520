@@ -20,7 +20,7 @@ def ParseArgs(argv=None):
         epilog=f'''
 作者 / Credits:
   原始作者   {AUTHOR}        2021 年初版 520apkhook  {config.UPSTREAM_URL}
-  维护者     {MAINTAINER}      Android 11~16 适配 v3.x  {config.PROJECT_URL}
+  维护者     {MAINTAINER}      Android 11~17 适配 v3.x  {config.PROJECT_URL}
   许可证     {config.LICENSE_NAME}
 
 示例:

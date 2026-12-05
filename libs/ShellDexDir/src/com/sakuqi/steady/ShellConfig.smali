@@ -93,6 +93,33 @@
 
     sput-object v0, Lcom/sakuqi/steady/ShellConfig;->pkg:Ljava/lang/String;
 
+    # 第一条路：Context.getApplicationInfo()，这是 LoadedApk 里那份，可能是完整解析过的
+    invoke-virtual {p0}, Landroid/content/Context;->getApplicationInfo()Landroid/content/pm/ApplicationInfo;
+
+    move-result-object v1
+
+    if-eqz v1, :pm
+
+    iget-object v2, v1, Landroid/content/pm/ApplicationInfo;->metaData:Landroid/os/Bundle;
+
+    if-eqz v2, :pm
+
+    invoke-virtual {v2}, Landroid/os/Bundle;->isEmpty()Z
+
+    move-result v3
+
+    if-eqz v3, :pm
+
+    sput-object v2, Lcom/sakuqi/steady/ShellConfig;->bundle:Landroid/os/Bundle;
+
+    const-string v1, "load: metaData ok (context)"
+
+    invoke-static {v1}, Lcom/sakuqi/steady/ProxyUtils;->stage(Ljava/lang/String;)V
+
+    goto :reload
+
+    :pm
+    # 第二条路：PackageManager，Android 17 在 attach 阶段这里可能给空 Bundle
     invoke-virtual {p0}, Landroid/content/Context;->getPackageManager()Landroid/content/pm/PackageManager;
 
     move-result-object v1
@@ -101,21 +128,43 @@
 
     invoke-virtual {v1, v0, v2}, Landroid/content/pm/PackageManager;->getApplicationInfo(Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;
 
-    move-result-object v0
+    move-result-object v1
+
+    if-eqz v1, :nul
+
+    iget-object v2, v1, Landroid/content/pm/ApplicationInfo;->metaData:Landroid/os/Bundle;
+
+    if-eqz v2, :nul
+
+    sput-object v2, Lcom/sakuqi/steady/ShellConfig;->bundle:Landroid/os/Bundle;
+
+    invoke-virtual {v2}, Landroid/os/Bundle;->isEmpty()Z
+
+    move-result v3
+
+    if-eqz v3, :empty
+
+    const-string v1, "load: metaData ok (pm)"
+
+    invoke-static {v1}, Lcom/sakuqi/steady/ProxyUtils;->stage(Ljava/lang/String;)V
+
+    goto :reload
+
+    :empty
+    const-string v1, "load: metaData empty (attach 阶段读不到，onCreate 再读)"
+
+    invoke-static {v1}, Lcom/sakuqi/steady/ProxyUtils;->stage(Ljava/lang/String;)V
+
+    goto :reload
+
+    :nul
+    const-string v1, "load: appInfo/metaData null"
+
+    invoke-static {v1}, Lcom/sakuqi/steady/ProxyUtils;->stage(Ljava/lang/String;)V
     :try_end_0
     .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_0
 
-    :s1
-    if-eqz v0, :reload
-
-    iget-object v1, v0, Landroid/content/pm/ApplicationInfo;->metaData:Landroid/os/Bundle;
-
-    if-eqz v1, :reload
-
-    sput-object v1, Lcom/sakuqi/steady/ShellConfig;->bundle:Landroid/os/Bundle;
-
     :reload
-    # 无论 Bundle 有没有拿到，都按"缺省 + 覆盖"重算一遍
     invoke-static {}, Lcom/sakuqi/steady/ShellConfig;->reload()V
 
     return-void

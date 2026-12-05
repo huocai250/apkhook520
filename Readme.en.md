@@ -1,9 +1,9 @@
-# 520_APK_HOOK 3.1
+# 520_APK_HOOK 3.2
 
 [中文说明](Readme.md) · [Update log](CHANGELOG.md)
 
 Take an ordinary Android APK, make the shell load your payload, re-sign it, and
-hand you a package that installs and runs on Android 5.0 – 16 (verified
+hand you a package that installs and runs on Android 5.0 – 17 (verified
 mode-by-mode on Android 13 and 15 devices).
 
 > **Original author:** BaoGuo ([cleverbao/520apkhook](https://github.com/cleverbao/520apkhook)).
@@ -36,6 +36,19 @@ Everything is a single Python entry point — `python main.py …`. The 3.x GUI
 | Stealth | `--stealth`: randomized entry class / assets dir / log name / tag, `debuggable` off, notifications use the real app label |
 | Ops | `--doctor` (install → launch → logcat → advice), `--batch DIR`, `--json` |
 | Delivery | Optional PySide6 GUI, Nuitka one-file build, Docker image, GitHub Actions CI |
+
+### 1.3 What 3.2.0 adds over 3.1.0 (Skyline)
+
+**Fixed**
+
+- On Android 17 (SDK 37 / targetSdk 36) `ApplicationInfo.metaData` is an empty `Bundle` during `attachBaseContext` (both `Context.getApplicationInfo()` and `PackageManager.getApplicationInfo(pkg, GET_META_DATA)`), so the shell fell back to `hiddenapi=auto` and every plaintext build tried to grab hidden-API exemptions, always producing `Accessing hidden method ... VMRuntime;->setHiddenApiExemptions ... denied`;
+- `installDex` now returns early when `assets/<assets>/dex/` is empty (the 3.x plaintext layout), skipping the hidden-API / legacy / in-memory ladder entirely;
+- `ShellConfig.load` uses a two-step fallback and reports why meta-data was unavailable;
+- `--doctor` treats the ART hidden-API refusal as a hint instead of a crash (rc=2 → rc=0 on Android 17).
+
+**Added**
+
+- Full Android 17 device matrix: m1 / m2 / m3 / m5 / m6 disk / m6 memory / `--keepalive full` / `--stealth` / `--sig-bypass`, all green; `.apks` host re-verified on Android 17.
 
 ### 1.2 What 3.1.0 adds over 3.0.0 (Ironclad)
 

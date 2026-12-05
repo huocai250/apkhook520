@@ -41,7 +41,7 @@ MODE_HELP = {
         'title': '只注入 payload（不换壳、不加密）',
         'shell': False, 'encrypt_dex': False, 'encrypt_payload': False,
         'needs_lport': True, 'min_android': '5.0 (API 21)',
-        'works_on': 'Android 5.0 ~ 16',
+        'works_on': 'Android 5.0 ~ 17',
         'do': '在原 App 的 Application.onCreate（没有 Application 就找 launcher Activity.onCreate）'
               '插一句 invoke-static 调 guard；payload 编成独立明文 dex 追加。',
         'pro': '不换壳、不用隐藏 API，兼容性比模式 1 好很多；实现最简单，出问题最好排查。',
@@ -62,7 +62,7 @@ MODE_HELP = {
         'title': '只整备（不注入、不换壳）',
         'shell': False, 'encrypt_dex': False, 'encrypt_payload': False,
         'needs_lport': False, 'min_android': '5.0 (API 21)',
-        'works_on': 'Android 5.0 ~ 16',
+        'works_on': 'Android 5.0 ~ 17',
         'do': '只做安装期合规修复：.so 16KB 页对齐（含 App 自带 4KB 页的）、'
               'resources.arsc STORED+4 字节对齐、targetSdk 抬到 ≥24、targetSdk≥31 补 android:exported、重签。',
         'pro': '最安全：不注入、不换壳、dex 逐字节不变；老包在新系统装不上/一开就崩时的首选。',
@@ -73,7 +73,7 @@ MODE_HELP = {
         'title': '零改 dex 注入（provider 起 payload）',
         'shell': False, 'encrypt_dex': False, 'encrypt_payload': False,
         'needs_lport': True, 'min_android': '5.0 (API 21)',
-        'works_on': 'Android 5.0 ~ 16',
+        'works_on': 'Android 5.0 ~ 17',
         'do': '宿主 dex 一个字节不动；清单里加一个 <provider>，ContentProvider.onCreate() 里'
               '直接调 payload 的 start(Context)（payload 为明文 dex，追加为 classesN.dex）。',
         'pro': '兼容性最好（真机 Android 13 / 15 实测通过）；不碰隐藏 API；report 里 host_dex_modified=false。',
@@ -84,7 +84,7 @@ MODE_HELP = {
         'title': '零改 dex + 加密 payload（assets + 内存 dex 加载）',
         'shell': False, 'encrypt_dex': False, 'encrypt_payload': True,
         'needs_lport': True, 'min_android': '8.0 (API 26)',
-        'works_on': 'Android 8.0 ~ 16',
+        'works_on': 'Android 8.0 ~ 17',
         'do': 'payload 用 AES/ECB/PKCS7 加密进 assets/apkhook/payload.bin；追加一个明文 wrapper dex'
               '（只含 provider + loader + probe）；运行时 provider → loader → '
               'InMemoryDexClassLoader(allocateDirect) → 反射调 start(Context)。',

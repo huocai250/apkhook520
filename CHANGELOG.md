@@ -5,6 +5,20 @@
 
 ---
 
+## 3.2.0 —— Android 17 真机收口（Skyline）
+
+### 修复
+
+- Android 17（SDK 37 / targetSdk 36）的 `attachBaseContext` 阶段 `ApplicationInfo.metaData` 恒为空 Bundle，壳退回默认 `hiddenapi=auto`，导致明文构建也去申请隐藏 API 豁免，必然触发 `Accessing hidden method ... denied`；现在 `installDex` 先看 `assets/<assets>/dex/` 有没有东西，没有就直接返回，三条注入阶梯全部跳过；
+- `ShellConfig.load` 改为 `Context.getApplicationInfo()` → `PackageManager.getApplicationInfo(pkg, 0x80)` 两级回退，读不到时打印明确原因；
+- `--doctor` 将 ART 隐藏 API 拒绝归为提示项，只有真正 `FATAL EXCEPTION` 才算崩溃（Android 17 上 `--doctor` 由 rc=2 变 rc=0）；
+- 明文构建的 `apkhook_hiddenapi` 元数据写 `off`，日志与启动路径更干净。
+
+### 新增
+
+- Android 17 真机（M098FE）全矩阵：m1 / m2 / m3 / m5 / m6 磁盘 / m6 内存 / `--keepalive full` / `--stealth` / `--sig-bypass` 九项全绿；`.apks` 宿主在 Android 17 上复测通过；
+- `Readme` / `Readme.en` / 模式帮助 / CLI epilog 全面改为 Android 5.0 ~ 17（API 21 ~ 37）。
+
 ## 3.1.0 —— 真机联调收口（Ironclad）
 
 ### 修复

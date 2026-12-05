@@ -887,6 +887,52 @@
 
     invoke-static {v0}, Lcom/sakuqi/steady/ProxyUtils;->stage(Ljava/lang/String;)V
 
+    # 没有 assets/<assets>/dex/ 就说明宿主 dex 是明文 classesN.dex（3.x 默认），
+    # 由 ART 自己加载，这里不需要改 ClassLoader，也就不必碰隐藏 API。
+    invoke-virtual {p0}, Landroid/content/ContextWrapper;->getAssets()Landroid/content/res/AssetManager;
+
+    move-result-object v2
+
+    new-instance v3, Ljava/lang/StringBuilder;
+
+    invoke-direct {v3}, Ljava/lang/StringBuilder;-><init>()V
+
+    invoke-static {}, Lcom/sakuqi/steady/ShellConfig;->getAssets()Ljava/lang/String;
+
+    move-result-object v4
+
+    invoke-virtual {v3, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    const-string v4, "/dex"
+
+    invoke-virtual {v3, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v3}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+
+    move-result-object v3
+
+    invoke-virtual {v2, v3}, Landroid/content/res/AssetManager;->list(Ljava/lang/String;)[Ljava/lang/String;
+
+    move-result-object v2
+
+    if-eqz v2, :check_len
+
+    goto :skip_all
+
+    :check_len
+    array-length v3, v2
+
+    if-eqz v3, :run_ladder
+
+    :skip_all
+    const-string v0, "installDex: no dex assets, host dex is plaintext"
+
+    invoke-static {v0}, Lcom/sakuqi/steady/ProxyUtils;->stage(Ljava/lang/String;)V
+
+    return-void
+
+    :run_ladder
+
     invoke-static {}, Lcom/sakuqi/steady/ShellConfig;->getHiddenApi()Ljava/lang/String;
 
     move-result-object v0
@@ -1798,6 +1844,7 @@
     invoke-super {p0}, Landroid/app/Application;->onCreate()V
 
     :try_start_0
+
     invoke-direct {p0}, Lcom/sakuqi/steady/SteadyApplication;->bindRealApplication()V
     :try_end_0
     .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_0

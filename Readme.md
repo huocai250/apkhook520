@@ -1,8 +1,8 @@
-# 520_APK_HOOK 3.1
+# 520_APK_HOOK 3.2
 
 > 把 Metasploit payload 注入任意 Android APK，重打包并重新签名。
-> 版本：**3.1.0（Ironclad）**，已在 Android 13 / 15 真机逐模式验证
-> 适用：Android 5.0 ~ 16（API 21 ~ 36，具体看所选模式，见 [兼容矩阵](#6-真机兼容矩阵)）
+> 版本：**3.2.0（Skyline）**，已在 Android 13 / 15 / 17 真机逐模式验证
+> 适用：Android 5.0 ~ 17（API 21 ~ 37，具体看所选模式，见 [兼容矩阵](#6-真机兼容矩阵)）
 > 一键装依赖：`python install.py`（Windows 用 `install.bat`，Linux/macOS 用 `./install.sh`）
 
 ---
@@ -19,10 +19,10 @@
 
 ### 1.1 与最初版本（1.x）的对比
 
-| 维度 | 最初版本 1.1 | 现在 3.1 |
+| 维度 | 最初版本 1.1 | 现在 3.2 |
 |---|---|---|
 | 能装的 Android | 到 Android 10 左右（`resources.arsc` 压缩、`.so` 4KB 页对齐 → 新系统直接装不上） | **Android 11 ~ 16 可安装**（arsc STORE + 4 字节对齐、`.so` 16KB 页对齐、targetSdk 自动抬高、v1/v2/v3 签名）；Android 15 实测装机启动 |
-| 能跑的 Android | 装上后大概率闪退（壳里 6 处判断写反、`addDexFiles` 永远空表） | **Android 13 / 15 真机逐模式实测**（payload 真的连上 handler），见兼容矩阵 |
+| 能跑的 Android | 装上后大概率闪退（壳里 6 处判断写反、`addDexFiles` 永远空表） | **Android 13 / 15 / 17 真机逐模式实测**（payload 真的连上 handler），见兼容矩阵 |
 | 宿主 dex | 用 baksmali→smali 往返后重编译，遇到 ktor 等库会 `IncompatibleClassChangeError` | **一个字节都不动**（模式 2/4/5/6）；模式 1/3 默认明文搬成 `classesN.dex`（3.x 默认，任何版本都成立），要加密时显式 `--encrypt-dex` |
 | 加密 dex 放哪 | 加密后仍叫 `classesN.dex` 放根目录 → ART 打开 APK 就失败 | 放进 `assets/apkhook/dex/*.bin`，运行时解出来（仅 `--encrypt-dex`，且只有 Android 9 及以下能可靠载入） |
 | 大小写重名条目 | Windows/macOS 解包会互相覆盖，重打包丢 300+ 条目 → 资源错乱闪退 | `_apkhook_dup/` 隔离 + `namemap.json` 还原文件名，逐条 CRC 校验 0 差异 |
@@ -33,6 +33,28 @@
 | 排障 | 崩了没有任何日志 | 壳日志 `Android/data/<包名>/files/steady.log`、注入探针 `apkhook_probe.log`、`tools/fake_handler.py` 本地验证 MSF 链路 |
 | 依赖准备 | 手工装 Python 包、自己找 JDK | `install.py` 一键体检/装依赖/下载 JDK/生成 env 脚本 |
 | 自测 | 无 | `tests/test_e2e.py` 53 组端到端用例（5 种 APK 形态 × 6 模式 + 11 组回归 + 12 组 3.0/3.1 新能力） |
+
+### 1.3 3.2.0 相对 3.1.0 改了什么
+
+**修复**
+
+- Android 17（SDK 37，targetSdk 36）实测中发现：`attachBaseContext` 阶段
+  `ApplicationInfo.metaData` 恒为空 `Bundle`（`Context.getApplicationInfo()` 与
+  `PackageManager.getApplicationInfo(pkg, GET_META_DATA)` 两条路都拿不到），壳只能退回默认值
+  `hiddenapi=auto`，于是**每个明文构建**都会先跑一遍隐藏 API 阶梯，在 Android 17 上必然打印
+  `Accessing hidden method ... VMRuntime;->setHiddenApiExemptions ... denied`；
+- 新增 `installDex` 前置判断：`assets/<assets>/dex/` 为空（3.x 默认的明文宿主 dex）时直接返回，
+  隐藏 API、legacy、inmemory 三条阶梯一步都不跑，日志干净、启动更快；
+- `ShellConfig.load` 改成两级回退（`Context.getApplicationInfo()` → `PackageManager`），
+  并把「attach 阶段读不到 meta-data」明确打出来，不再静默当默认值；
+- `--doctor` 把「ART 隐藏 API 拒绝」从崩溃项改成提示项（3.x 明文模式不申请豁免，这行本身不是崩溃原因），
+  真正出现 `FATAL EXCEPTION` 时才会被算作崩溃。
+
+**新增**
+
+- Android 17 / SDK 37 真机全矩阵验证：m1 / m2 / m3 / m5 / m6 磁盘 / m6 内存 / `--keepalive full` /
+  `--stealth` / `--sig-bypass` 九项全绿（`#N connection` + `STAGE_ALIVE`）；
+- 明文构建的 `apkhook_hiddenapi` 元数据写 `off`（壳不再申请豁免），需要时仍可 `--hiddenapi auto`。
 
 ### 1.2 3.1.0 相对 3.0.0 改了什么
 
@@ -165,11 +187,11 @@ msfconsole -r WorkDir/handler.rc
 | 模式 | 做什么 | 宿主 dex | 后台保活 | 可用 Android |
 |---|---|---|---|---|
 | `-m 1` | 换壳 + 宿主 dex 加密 + payload 加密，壳反射启动 payload | 加密搬进 assets | ✅ | **仅 5.0 ~ 9** |
-| `-m 2` | 不换壳；明文 payload dex + ContentProvider 起 payload | 逐字节不变 | ✅ | 5.0 ~ 16 |
+| `-m 2` | 不换壳；明文 payload dex + ContentProvider 起 payload | 逐字节不变 | ✅ | 5.0 ~ 17 |
 | `-m 3` | 只换壳加固，不注入 payload | 加密搬进 assets | — | **仅 5.0 ~ 9** |
-| `-m 4` | 只整备：不改功能，只修安装/运行兼容性并重签 | 逐字节不变 | — | 5.0 ~ 16 |
-| `-m 5` | 零改 dex：明文 payload 走 provider 注入 | 逐字节不变 | ✅ | 5.0 ~ 16 |
-| `-m 6` | 零改 dex + payload 加密进 `assets/apkhook/payload.bin`，运行时 `InMemoryDexClassLoader` 加载 | 逐字节不变 | ✅ | **8.0 ~ 16（推荐）** |
+| `-m 4` | 只整备：不改功能，只修安装/运行兼容性并重签 | 逐字节不变 | — | 5.0 ~ 17 |
+| `-m 5` | 零改 dex：明文 payload 走 provider 注入 | 逐字节不变 | ✅ | 5.0 ~ 17 |
+| `-m 6` | 零改 dex + payload 加密进 `assets/apkhook/payload.bin`，运行时 `InMemoryDexClassLoader` 加载 | 逐字节不变 | ✅ | **8.0 ~ 17（推荐）** |
 
 ### 4.1 怎么选
 
@@ -288,19 +310,19 @@ python tools/build_shell.py         # 自动备份 .bak，并做往返自检
 确认 payload **真的连上并被执行**（handler 收到 `#N connection`、logcat 出现 `STAGE_ALIVE`），
 不是只看"装上了没闪退"。
 
-| 模式 | Xiaomi 23049PCD8G（Android 15 / SDK 35） | OPPO PEQM00（Android 13 / SDK 33） |
-|---|---|---|
-| `-m 1` 壳 + payload | ✅ `delegate ok` → `payload started` → handler 收到连接 | ✅ 同上 |
-| `-m 2` provider + payload | ✅ 前台服务 + stage 连上 | ✅ 同上 |
-| `-m 3` 只换壳 | ✅ 宿主 Application 委派成功、无 FATAL | ✅ 同上 |
-| `-m 5` 注入 + 携带 so | ✅ stage 连上，`lib/**` 未被破坏 | ✅ 同上 |
-| `-m 6` 内存加载 | ✅ `InMemoryDexClassLoader` 加载解密 payload | ✅ 同上 |
-| `-m 6` 磁盘加载（`--min-sdk 21`） | ✅ 解密到 `dataDir/files/payload.dex` → `DexClassLoader` | ✅ 同上 |
-| `-m 6 --keepalive full` | ✅ 前台服务（单条 `foreground ok`）+ `:watch` + Job + Alarm + 开机广播 | ✅ 同上 |
-| `-m 6 --stealth` | ✅ 入口类/assets/日志名/tag 全随机，JNI 不受影响 | ✅ 同上 |
-| `-m 6 --sig-bypass` | ✅ 扫到校验点并注入改写，App 正常启动 | ✅ 同上 |
+| 模式 | Xiaomi 23049PCD8G（Android 15 / SDK 35） | OPPO PEQM00（Android 13 / SDK 33） | M098FE（Android 17 / SDK 37） |
+|---|---|---|---|
+| `-m 1` 壳 + payload | ✅ `delegate ok` → `payload started` → handler 收到连接 | ✅ 同上 | ✅ 同上 |
+| `-m 2` provider + payload | ✅ 前台服务 + stage 连上 | ✅ 同上 | ✅ 同上 |
+| `-m 3` 只换壳 | ✅ 宿主 Application 委派成功、无 FATAL | ✅ 同上 | ✅ 同上 |
+| `-m 5` 注入 + 携带 so | ✅ stage 连上，`lib/**` 未被破坏 | ✅ 同上 | ✅ 同上 |
+| `-m 6` 内存加载 | ✅ `InMemoryDexClassLoader` 加载解密 payload | ✅ 同上 | ✅ 同上 |
+| `-m 6` 磁盘加载（`--min-sdk 21`） | ✅ 解密到 `dataDir/files/payload.dex` → `DexClassLoader` | ✅ 同上 | ✅ 同上 |
+| `-m 6 --keepalive full` | ✅ 前台服务（单条 `foreground ok`）+ `:watch` + Job + Alarm + 开机广播 | ✅ 同上 | ✅ 同上 |
+| `-m 6 --stealth` | ✅ 入口类/assets/日志名/tag 全随机，JNI 不受影响 | ✅ 同上 | ✅ 同上 |
+| `-m 6 --sig-bypass` | ✅ 扫到校验点并注入改写，App 正常启动 | ✅ 同上 | ✅ 同上 |
 
-`-m 4`（纯重打包 + 签名）不注入任何代码，由 `tests/test_e2e.py` 的 53 组用例覆盖；其余模式都在真机上验过一遍。3.1 新增的 `.apks` 宿主合并与 ABI 变体、`--split abi` 也在 Xiaomi（Android 15）上装过一遍。
+`-m 4`（纯重打包 + 签名）不注入任何代码，由 `tests/test_e2e.py` 的 53 组用例覆盖；其余模式在三台真机上各验过一遍。3.1 新增的 `.apks` 宿主合并与 ABI 变体、`--split abi` 在 Xiaomi（Android 15）上装过，`.apks` 宿主在 Android 17（SDK 37）上也复测通过。
 
 真机上抓出来的壳侧缺陷（v3 起已修；2.0 的壳上全套都躺在这几个坑里）：
 `installDex` 的 `if-nez/if-eqz` 反转导致 `auto` 永远走 off 分支；`ClassLoaderUtils` 的 `if-lt` 写反导致

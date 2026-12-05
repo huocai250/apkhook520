@@ -94,9 +94,10 @@ INSTALL_TABLE = [
 
 # logcat 根因表：pattern → (原因, 建议)
 CRASH_TABLE = [
-    (r'Accessing hidden|hiddenapi|VMRuntime\.(getRuntime|setHiddenApiExemptions)',
+    (r'Accessing hidden|VMRuntime\.(getRuntime|setHiddenApiExemptions)',
      '命中 Android 9+/10+ 的隐藏 API 限制',
-     '模式 1/3 在 Android 10+ 会被拦；改用 v3 壳，或降级到 -m 6（不再反射 VMRuntime）'),
+     '模式 1/3 加密宿主 dex 时在 Android 10+ 会被拦；改用明文宿主 dex（3.x 默认），'
+     '或降级到 -m 6（不再反射 VMRuntime）', 'soft'),
     (r'java\.lang\.ClassNotFoundException: (L?apkhook|L?com\.apkhook|L?stub)',
      '注入的壳类找不到（dex 布局/slot 不对）',
      '确认注入的 dex 已进 classes.dex 且 Application 类名指向 stub；换用 -d 指定 dex 序号重试'),
@@ -283,14 +284,24 @@ def ReadPackage(apk, package=None):
 
 # ---------------------------------------------------------------- 匹配
 
-def _match_table(text, table):
+def _match_table(text, table, fatal=False):
+    """按 (pattern, cause, advice[, 'soft']) 匹配日志。
+
+    第四项为 ``'soft'`` 的行是「提示级」证据：只有真的出现 FATAL 时才当成崩溃，
+    否则只作为提示输出（例如 ART 的 ``Accessing hidden method … denied`` 噪声，
+    3.x 壳在不需要隐藏 API 豁免时也会被框架打一条，不代表注入失败）。
+    """
     hits = []
     low = text
-    for pattern, cause, advice in table:
+    for row in table:
+        pattern, cause, advice = row[0], row[1], row[2]
+        soft = len(row) > 3 and str(row[3]).lower() == 'soft'
         try:
             if re.search(pattern, low):
-                hits.append({'pattern': pattern, 'cause': cause,
-                             'advice': advice})
+                hit = {'pattern': pattern, 'cause': cause, 'advice': advice}
+                if soft and not fatal:
+                    hit['soft'] = True
+                hits.append(hit)
         except re.error:
             continue
     return hits
@@ -575,10 +586,17 @@ def _Run(apk, device=None, java=None, wait=8, package=None, outdir=None,
     excerpt = _excerpt(log)
     res['log_excerpt'] = excerpt
 
-    hits = _match_table(log, CRASH_TABLE)
+    fatal = bool(re.search(r'FATAL EXCEPTION|E AndroidRuntime|'
+                          r'AndroidRuntime: (?:java|android)\.', log))
+    hits_all = _match_table(log, CRASH_TABLE, fatal=fatal)
+    hits = [h for h in hits_all if not h.get('soft')]
+    soft = [h for h in hits_all if h.get('soft')]
     res['crashes'] = hits
+    res['notes'] = [{'cause': h['cause'], 'advice': h['advice']} for h in soft]
     for h in hits:
         advice('%s → %s' % (h['cause'], h['advice']))
+    for h in soft:
+        note('提示（未导致崩溃）：%s' % h['cause'])
 
     if not hits and not alive:
         advice('进程启动后退出但没有匹配到已知根因：请把 logcat.txt 里 '

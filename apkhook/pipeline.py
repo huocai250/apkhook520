@@ -315,7 +315,7 @@ class Hooker:
         Print.PrintInfo(f'    保活: {label}（level={self.KeepAliveLevel}）')
         return built
 
-    def HiddenApiInfo(self):
+    def HiddenApiInfo(self, needed=None):
         info = self.ManifestInfo or {}
         resolved = features.hiddenapi.Resolve(
             self.HiddenApi,
@@ -323,10 +323,19 @@ class Hooker:
             target_sdk=int(self.Args.target_sdk or info.get('target_sdk') or 0),
             mode=self.Args.mode,
         )
+        if needed is False:
+            # 宿主 dex 明文（3.x 默认）时壳不需要任何隐藏 API 豁免：
+            # 写 off 让壳跳过反射，避免 ART 每次启动都打
+            # "Accessing hidden method … denied" 的噪声（也会误导 --doctor）。
+            resolved['meta'] = dict(resolved.get('meta') or {})
+            resolved['meta']['apkhook_hiddenapi'] = 'off'
+            resolved['notes'] = list(resolved.get('notes') or []) + [
+                '宿主 dex 明文，壳不申请隐藏 API 豁免（避免 ART denied 噪声）']
         self.Report['hiddenapi'] = {
             'choice': self.HiddenApi,
             'strategy': resolved['strategy'],
             'ladder': features.hiddenapi.ShellLadder(resolved['strategy']),
+            'meta': resolved['meta'],
             'notes': resolved['notes'],
         }
         for note in resolved['notes']:
@@ -1010,7 +1019,7 @@ class Hooker:
         assets_root = self.AssetRoot()
         if assets_root != 'apkhook':
             kwargs['meta_data']['apkhook_assets'] = assets_root
-        hidden = self.HiddenApiInfo()
+        hidden = self.HiddenApiInfo(needed=bool(self.EncryptDex))
         kwargs['meta_data'].update(hidden['meta'])
 
         entry_parent = None

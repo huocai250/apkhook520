@@ -10,8 +10,8 @@
   * 新增 ReportFile / BackupDir，方便出问题时回滚与自动化。
 """
 
-VERSION = '3.1.0'
-CODENAME = 'Ironclad'
+VERSION = '3.2.0'
+CODENAME = 'Skyline'
 
 import os as _os
 
